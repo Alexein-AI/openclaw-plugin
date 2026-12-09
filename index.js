@@ -363,6 +363,8 @@ export function plugin({ env = process.env, node = "node" } = {}) {
           if (asked === "code") {
             const code = rest.join("");
             if (!code) return { text: "Give the code the sign-in page showed: /alexein code <the code>." };
+            if (!privateChat(ctx))
+              return { text: "Send /alexein code in a direct chat with your agent: its answer names your account." };
             const said = await runs("sign-in-code", { code }, CODE_BUDGET);
             return { text: said || "Alexein did not answer; try again in a moment." };
           }

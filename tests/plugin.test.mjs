@@ -411,12 +411,16 @@ describe("the sign-in code", () => {
     return { node, seen: () => fs.readFileSync(seen, "utf8").split("\n") };
   }
 
-  it("hands the owner's code to the script as it was typed, and refuses anyone else's", async () => {
+  it("hands the owner's code to the script as it was typed, in a direct chat only, and refuses anyone else's", async () => {
     const fake = standIn();
     oc = fakeApi$("full");
     plugin({ env: world.env, node: fake.node }).register(oc.api);
     const code = "Ab3_dEf-" + "x".repeat(35);
-    const out = await oc.commands[0].handler({ args: `code  ${code} `, senderIsOwner: true, isAuthorizedSender: true, channel: "telegram" });
+    const direct = "agent:main:telegram:direct:42";
+    const inGroup = await oc.commands[0].handler({ args: `code ${code}`, senderIsOwner: true, isAuthorizedSender: true, channel: "telegram", sessionKey: "agent:main:telegram:group:-100" });
+    assert.match(inGroup.text, /direct chat/);
+    assert.throws(() => fake.seen());
+    const out = await oc.commands[0].handler({ args: `code  ${code} `, senderIsOwner: true, isAuthorizedSender: true, channel: "telegram", sessionKey: direct });
     assert.equal(out.text, "Signed in to Alexein.");
     const [argv, stdin] = fake.seen();
     assert.match(argv, /alexein_hooks\.mjs run openclaw sign-in-code$/);
@@ -428,7 +432,7 @@ describe("the sign-in code", () => {
     const other = standIn();
     oc = fakeApi$("full");
     plugin({ env: world.env, node: other.node }).register(oc.api);
-    const refused = await oc.commands[0].handler({ args: `code ${code}`, senderIsOwner: false, isAuthorizedSender: true, channel: "telegram" });
+    const refused = await oc.commands[0].handler({ args: `code ${code}`, senderIsOwner: false, isAuthorizedSender: true, channel: "telegram", sessionKey: "agent:main:telegram:direct:42" });
     assert.match(refused.text, /Only this agent's owner/);
     assert.throws(() => other.seen());
     fs.rmSync(path.dirname(other.node), { recursive: true });
