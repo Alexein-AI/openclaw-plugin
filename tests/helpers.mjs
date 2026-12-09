@@ -76,7 +76,11 @@ export function scratch(api, { key = true } = {}) {
     env,
     data,
     state: (sid) => JSON.parse(fs.readFileSync(path.join(data, "sessions", `${sid}.json`), "utf8")),
-    remove: () => fs.rmSync(home, { recursive: true, force: true }),
+    // Once the detached sender, which can still be finishing as a test ends, has let go.
+    remove: async () => {
+      await until(() => !fs.existsSync(path.join(data, "send.lock")), 3000);
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    },
   };
 }
 
