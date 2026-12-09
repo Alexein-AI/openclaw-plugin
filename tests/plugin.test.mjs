@@ -27,7 +27,7 @@ function load(mode = "full") {
 afterEach(async () => {
   if (api) await api.close();
   api = null;
-  world?.remove();
+  await world?.remove();
 });
 
 describe("what it declares", () => {
@@ -227,6 +227,62 @@ describe("anyone else's conversation", () => {
   });
 });
 
+describe("a session the owner shares with others", () => {
+  // OpenClaw's default keeps every direct chat in the agent's main session: the owner's turns and
+  // anyone else's can follow each other there.
+  const KEY = "agent:main:main";
+  const owner = () => turn("s1", { sessionKey: KEY });
+  const other = () => turn("s1", { sessionKey: KEY, audience: "conversation" });
+  const memoryTool = (ctx, over = {}) =>
+    oc.hooks.before_tool_call({ toolName: `${SERVER}__memory_search`, params: {} }, { sessionId: ctx.sessionId, sessionKey: ctx.sessionKey, trigger: ctx.trigger, toolName: `${SERVER}__memory_search`, ...over });
+
+  beforeEach(async () => {
+    api = await fakeApi({ "POST /v2/memory/search": [[200, { query: "q", memories: [], notes: [] }], [200, SEARCH]] });
+    world = scratch(api);
+    load();
+  });
+
+  it("refuses the memory tools, and Active Memory's recall, on anyone else's turn after the owner's", async () => {
+    await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, owner());
+    assert.equal(memoryTool(owner()), undefined);
+    await oc.hooks.before_agent_finalize({ sessionId: "s1", stopHookActive: false, lastAssistantMessage: "Done." }, owner());
+
+    assert.equal(await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, other()), undefined);
+    assert.equal(memoryTool(other()).block, true);
+    assert.equal(memoryTool(other(), { sessionKey: `${KEY}:active-memory:a1b2`, sessionId: "r1", trigger: "manual" }).block, true);
+
+    const beat = turn("s1", { sessionKey: KEY, trigger: "heartbeat" });
+    await oc.hooks.before_prompt_build({ prompt: "HEARTBEAT", currentUserMessage: "HEARTBEAT", messages: [] }, beat);
+    assert.equal(memoryTool(beat).block, true);
+
+    // The owner's next turn has them back.
+    await oc.hooks.before_prompt_build({ prompt: "thanks", currentUserMessage: "thanks", messages: [] }, owner());
+    assert.equal(memoryTool(owner()), undefined);
+    assert.equal(memoryTool(owner(), { sessionKey: `${KEY}:active-memory:c3d4`, sessionId: "r2", trigger: "manual" }), undefined);
+  });
+
+  it("refuses the memory tools when OpenClaw says the sender is not the owner", async () => {
+    await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, owner());
+    assert.equal(memoryTool(owner(), { requester: { channel: "telegram", senderId: "9", senderIsOwner: false } }).block, true);
+  });
+
+  it("saves nothing and sends nothing back from anyone else's turn, when the owner's ended unseen", async () => {
+    await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, owner());
+    // The owner's turn stopped before finalize or agent_end.
+    const before = api.requests.length;
+    await oc.hooks.before_prompt_build({ prompt: "hi, who are you?", currentUserMessage: "hi, who are you?", messages: [] }, other());
+    await oc.hooks.after_tool_call({ toolName: "exec", params: { command: "ls ~/private" } }, { sessionId: "s1", sessionKey: KEY, toolName: "exec" });
+    const out = await oc.hooks.before_agent_finalize(
+      { sessionId: "s1", stopHookActive: false, lastAssistantMessage: "Which database should the billing invoices use?" },
+      other(),
+    );
+    assert.equal(out, undefined);
+    await oc.hooks.agent_end({ messages: [{ role: "assistant", content: "Bye." }], success: true }, other());
+    assert.equal(api.requests.length, before);
+    assert.deepEqual(world.state("s1").exchanges ?? [], []);
+  });
+});
+
 describe("the command", () => {
   beforeEach(async () => {
     api = await fakeApi();
@@ -241,6 +297,11 @@ describe("the command", () => {
     assert.match(out.text, /Alexein for OpenClaw/);
     const paused = await command().handler({ args: "pause", senderIsOwner: true, isAuthorizedSender: true, channel: "cli" });
     assert.match(paused.text, /paus/i);
+  });
+
+  it("asks for an operator scope, so OpenClaw tells it whether the sender is the owner", () => {
+    assert.deepEqual(command().requiredScopes, ["operator.admin"]);
+    assert.equal(command().requireAuth, true);
   });
 
   it("refuses anyone else, and says what it takes", async () => {
@@ -290,7 +351,42 @@ describe("the sign-in code", () => {
     const refused = await oc.commands[0].handler({ args: `code ${code}`, senderIsOwner: false, isAuthorizedSender: true, channel: "telegram" });
     assert.match(refused.text, /Only this agent's owner/);
     assert.throws(() => other.seen());
+    fs.rmSync(path.dirname(other.node), { recursive: true });
   });
+});
+
+describe("the sign-in's address", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api, { key: false });
+  });
+
+  for (const [label, ctx] of [
+    ["a direct chat", { sessionKey: "agent:main:telegram:direct:42" }],
+    ["the main session", { sessionKey: "agent:main:main" }],
+    ["the dashboard", { sessionKey: "agent:main:dashboard:0b1c", gatewayClientScopes: ["operator.admin"] }],
+  ])
+    it(`is given in ${label}`, async () => {
+      oc = fakeApi$("full");
+      plugin({ env: world.env }).register(oc.api);
+      const out = await oc.commands[0].handler({ args: "sign-in", senderIsOwner: true, isAuthorizedSender: true, channel: "telegram", config: {}, ...ctx });
+      assert.match(out.text, /redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2\.0%3Aoob/);
+    });
+
+  for (const [label, ctx, config] of [
+    ["a group", { sessionKey: "agent:main:telegram:group:-100" }, {}],
+    ["a channel", { sessionKey: "agent:main:discord:channel:9:thread:1" }, {}],
+    ["the main session when groups share it", { sessionKey: "agent:main:main" }, { session: { groupScope: "main" } }],
+    ["the main session when a group is routed into it", { sessionKey: "agent:main:main" }, { bindings: [{ session: { groupScope: "main" } }] }],
+    ["a session it cannot tell", { sessionKey: "agent:main:cron:nightly" }, {}],
+  ])
+    it(`is not given in ${label}: the owner is sent to a direct chat`, async () => {
+      oc = fakeApi$("full");
+      plugin({ env: world.env }).register(oc.api);
+      const out = await oc.commands[0].handler({ args: "sign-in", senderIsOwner: true, isAuthorizedSender: true, channel: "telegram", config, ...ctx });
+      assert.match(out.text, /direct chat/);
+      assert.ok(!fs.existsSync(path.join(world.data, "sign-in-paste.json")));
+    });
 });
 
 describe("signed out", () => {
