@@ -105,7 +105,7 @@ asking. Set these in the Gateway's environment.
 - `/alexein resume`: turns recall and saving back on.
 - `/alexein sign-in`: gives the address to sign in at, in a browser on any computer. It answers only in a direct
   chat with your agent, the CLI or the dashboard; in a group it asks you to send it there.
-- `/alexein code <the code>`: finishes that sign-in with the code the page showed.
+- `/alexein code <the code>`: finishes that sign-in with the code the page showed, in a direct chat.
 
 ## OpenClaw's own memory features
 
