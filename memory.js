@@ -33,6 +33,9 @@ const CAPABILITIES = Object.freeze({
   projectFilter: false,
 });
 
+/** The start of a reference made for a line with no ref of its own; Alexein's refs have no colon. */
+export const KNOWN = "known:";
+
 const NOT_YOURS = "Alexein is the owner's own memory: this caller may not read it.";
 
 /** The hooks' configuration, with what the API said of the key where it was not yet known. */
@@ -95,16 +98,18 @@ const citation = (memory) => {
   return { label: date ? `Alexein memory, ${date}` : "Alexein memory" };
 };
 
-/** A search's memories as hits, best first: each with its ref, as `get` opens it. Alexein ranks
- *  what it finds and gives no scores, so a hit has none, and a `minScore` above 0 admits none. */
+/** A search's memories as hits, best first: each with its ref, as `get` opens it. A line memory
+ *  worked out from several facts, or for this question, has no ref: its reference is made from its
+ *  text (KNOWN), and the hit holds all of it. Alexein ranks what it finds and gives no scores, so a
+ *  hit has none, and a `minScore` above 0 admits none. */
 export function hitsOf(answer, maxResults) {
   const memories = Array.isArray(answer?.memories) ? answer.memories : [];
   const hits = [];
   for (const memory of memories) {
     if (hits.length >= (maxResults ?? Infinity)) break;
-    const ref = typeof memory?.ref === "string" ? memory.ref : "";
     const excerpt = typeof memory?.text === "string" ? memory.text.trim() : "";
-    if (!ref || !excerpt) continue;
+    if (!excerpt) continue;
+    const ref = typeof memory?.ref === "string" && memory.ref ? memory.ref : `${KNOWN}${digest(excerpt)}`;
     hits.push({ reference: { providerId: PROVIDER, id: ref }, excerpt, source: "memory", citations: [citation(memory)] });
   }
   return hits;
@@ -116,7 +121,7 @@ export function bounded(text, from, lines) {
   const all = text.split("\n");
   const start = Math.max(1, from ?? 1);
   const end = lines ? start - 1 + lines : all.length;
-  const shown = { text: all.slice(start - 1, end).join("\n"), from: start, lines: Math.min(end, all.length) - start + 1 };
+  const shown = { text: all.slice(start - 1, end).join("\n"), from: start, lines: Math.max(0, Math.min(end, all.length) - start + 1) };
   return end < all.length ? { ...shown, truncated: true, nextFrom: end + 1 } : shown;
 }
 
@@ -147,6 +152,8 @@ export function openReader({ env, agentId, context }) {
     async get(request) {
       const cfg = await reading();
       const ref = request.reference.id;
+      // A line with no ref of its own was given whole in its hit; Alexein cannot open it again.
+      if (ref.startsWith(KNOWN)) return { status: "not_found" };
       const [status, answer] = await post(cfg, "/v2/memory/open", { ref }, context.signal);
       context.assertCurrent();
       // A ref Alexein cannot read as one of this person's memories names nothing here.
@@ -189,14 +196,23 @@ const FLUSH_SAYS =
   `Save to Alexein, with ${FLUSH_TOOL}, the durable facts from this conversation that should` +
   " outlast it: what the person said about themselves, their work, and the people, projects and" +
   " things around them - preferences, decisions, plans, dates, names and numbers. One fact per" +
-  " item, in their words. Never save secrets, passwords, keys or payment details, your own" +
+  " item, in their words. Save only what the person said in their own messages, never what anyone" +
+  " else in the conversation said. Never save secrets, passwords, keys or payment details, your own" +
   " suggestions as facts about them, or anything they asked you not to keep.";
 
-/** OpenClaw's pre-compaction flush, through this plugin's tool; none while nothing may be saved:
- *  signed out, paused, saving sessions off (ALEXEIN_CAPTURE) or the tools kept read-only. */
+/** Why nothing may be saved now: signed out, paused, saving sessions off (ALEXEIN_CAPTURE) or the
+ *  tools kept read-only; "" when it may. */
+function notSaving(cfg) {
+  if (!cfg.online) return notOnline(cfg);
+  if (cfg.paused) return "paused (/alexein resume)";
+  if (!cfg.capture) return "saving is off (ALEXEIN_CAPTURE)";
+  if (!cfg.toolsSave) return "the memory tools are kept read-only";
+  return "";
+}
+
+/** OpenClaw's pre-compaction flush, through this plugin's tool; none while nothing may be saved. */
 export function flushPlan(env) {
-  const cfg = new Config({ env, host: "openclaw" });
-  if (!cfg.online || cfg.paused || !cfg.capture || !cfg.toolsSave) return null;
+  if (notSaving(new Config({ env, host: "openclaw" }))) return null;
   return {
     prompt: `Pre-compaction memory flush. ${FLUSH_SAYS} If there is nothing new to save, reply with NO_REPLY.`,
     systemPrompt:
@@ -255,7 +271,8 @@ export function flushTool(env, ctx) {
         .slice(0, FLUSH_ITEMS);
       if (!texts.length) throw new Error("Nothing to save: give each fact as an item.");
       const cfg = await config(env);
-      if (!cfg.online || !cfg.toolsSave) throw new Error(`Alexein memory is unavailable: ${notOnline(cfg)}`);
+      const not = notSaving(cfg);
+      if (not) throw new Error(`Nothing was saved to Alexein: ${not}`);
       ctx.assertMemoryAudienceCurrent?.();
       const body = flushBody(flushId, texts);
       const once = `openclaw-flush-${digest(body.items.map((item) => item.id).join("\n"))}`;

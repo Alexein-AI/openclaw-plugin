@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { plugin } from "../index.js";
-import { bounded, FLUSH_TOOL, flushBody, flushPlan, flushTool, hitsOf, mayRead, providerRuntime, RECALL_TOOLS } from "../memory.js";
+import { bounded, FLUSH_TOOL, flushBody, flushPlan, flushTool, hitsOf, KNOWN, mayRead, providerRuntime, RECALL_TOOLS } from "../memory.js";
 import { fakeApi, fakeApi$, KEY, scratch, SEARCH, turn } from "./helpers.mjs";
 
 const OPENED = {
@@ -36,10 +36,11 @@ afterEach(async () => {
   process.env.HOME = home;
   if (api) await api.close();
   api = null;
-  world?.remove();
+  await world?.remove();
 });
 
 async function start(answers = {}, options = {}) {
+  await world?.remove();
   api = await fakeApi({ "POST /v2/memory/open": [[200, OPENED]], ...answers });
   world = scratch(api, options);
   process.env.HOME = world.home;
@@ -95,6 +96,23 @@ describe("search", () => {
     assert.match(search.headers["user-agent"], /^alexein-openclaw\//);
   });
 
+  it("keeps a line with no ref of its own, memory's answer to the question, with a reference made from its text", async () => {
+    await api.close();
+    const worked = { type: "known", text: "The billing invoices database is MySQL.", ref: null };
+    await start({ "POST /v2/memory/search": [[200, { query: "q", memories: [worked, { type: "known", text: "Short answers." }, ...SEARCH.memories] }]] });
+    const provider = await reader(owner());
+    const page = await provider.search({ query: "What database do the invoices use?" });
+    assert.equal(page.hits.length, 4);
+    const [first, second] = page.hits;
+    assert.equal(first.excerpt, worked.text);
+    assert.match(first.reference.id, new RegExp(`^${KNOWN}[0-9a-f]{16}$`));
+    assert.notEqual(second.reference.id, first.reference.id);
+    assert.deepEqual((await provider.search({ query: "again" })).hits[0].reference, first.reference);
+    // It was given whole: opening it again asks Alexein nothing.
+    assert.deepEqual(await provider.get({ reference: first.reference }), { status: "not_found" });
+    assert.ok(!api.routes().includes("POST /v2/memory/open"));
+  });
+
   it("asks for the quick search when told words alone will do, and never sends a secret", async () => {
     await (await reader(owner())).search({ query: "deploy with token=abcdef0123456789", lexicalOnly: true });
     const search = api.requests.find((r) => r.route === "POST /v2/memory/search");
@@ -145,7 +163,6 @@ describe("search", () => {
 
   it("fails when not signed in, and sends nothing", async () => {
     await api.close();
-    world.remove();
     await start({}, { key: false });
     await assert.rejects((await reader(owner())).search({ query: "invoices" }), /not signed in/);
     assert.deepEqual(api.requests, []);
@@ -227,6 +244,7 @@ describe("the flush before compaction", () => {
     assert.match(plan.prompt, /^Pre-compaction memory flush\. Save to Alexein, with alexein_flush_save/);
     assert.match(plan.prompt, /reply with NO_REPLY\.$/);
     assert.match(plan.systemPrompt, /Never save secrets/);
+    assert.match(plan.prompt, /never what anyone else in the conversation said/);
     assert.equal(plan.relativePath, undefined);
   });
 
@@ -284,6 +302,16 @@ describe("the flush's tool", () => {
     assert.equal(adds[1].headers["idempotency-key"], adds[0].headers["idempotency-key"]);
   });
 
+  it("saves nothing once paused or with saving off, after the flush began", async () => {
+    const tool = flushTool(world.env, flushCtx());
+    fs.mkdirSync(world.data, { recursive: true });
+    fs.writeFileSync(path.join(world.data, "paused"), "now\n");
+    await assert.rejects(tool.execute("c1", { items: ["A fact."] }), /paused/);
+    fs.rmSync(path.join(world.data, "paused"));
+    await assert.rejects(flushTool({ ...world.env, ALEXEIN_CAPTURE: "false" }, flushCtx()).execute("c1", { items: ["A fact."] }), /saving is off/);
+    assert.ok(!api.routes().includes("POST /v2/memory/add"));
+  });
+
   it("fails, so the flush is not counted as saved, when nothing could be", async () => {
     const tool = flushTool(world.env, flushCtx());
     await assert.rejects(tool.execute("c1", { items: [] }), /Nothing to save/);
@@ -307,6 +335,9 @@ describe("Active Memory's recall", () => {
     assert.equal(call("agent:main:s1:active-memory:a1b2"), undefined);
     assert.equal(call("agent:main:g1:active-memory:a1b2").block, true);
     assert.equal(call("agent:main:s1:active-memory:a1b2:x").block, true);
+    // Someone else's turn in the same session: its recall is refused.
+    await oc.hooks.before_prompt_build({ prompt: "hi", currentUserMessage: "hi", messages: [] }, turn("s1", { audience: "conversation" }));
+    assert.equal(call("agent:main:s1:active-memory:e5f6").block, true);
   });
 });
 
@@ -318,9 +349,12 @@ describe("pieces", () => {
     assert.equal(mayRead(undefined, "main"), false);
   });
 
-  it("keeps the memories that have a ref and text, best first, as many as asked", () => {
-    const answer = { memories: [{ type: "known", text: "No ref." }, ...SEARCH.memories, { ref: "r3", text: " " }] };
-    assert.deepEqual(hitsOf(answer).map((h) => h.reference.id), ["r1", "r2"]);
+  it("keeps the memories that have text, best first, as many as asked", () => {
+    const answer = { memories: [...SEARCH.memories, { type: "known", text: "No ref." }, { ref: "r3", text: " " }] };
+    const ids = hitsOf(answer).map((h) => h.reference.id);
+    assert.deepEqual(ids.slice(0, 2), ["r1", "r2"]);
+    assert.equal(ids.length, 3);
+    assert.ok(ids[2].startsWith(KNOWN));
     assert.deepEqual(hitsOf(answer, 1).map((h) => h.reference.id), ["r1"]);
     assert.deepEqual(hitsOf(null), []);
   });
@@ -329,6 +363,7 @@ describe("pieces", () => {
     assert.deepEqual(bounded("a\nb\nc", undefined, undefined), { text: "a\nb\nc" });
     assert.deepEqual(bounded("a\nb\nc", 2, undefined), { text: "b\nc", from: 2, lines: 2 });
     assert.deepEqual(bounded("a\nb\nc", 1, 2), { text: "a\nb", from: 1, lines: 2, truncated: true, nextFrom: 3 });
+    assert.deepEqual(bounded("a\nb\nc", 5, 2), { text: "", from: 5, lines: 0 });
   });
 
   it("makes a flush's items from its id and each text", () => {
