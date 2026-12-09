@@ -74,6 +74,7 @@ describe("what it registers", () => {
       "agent_end",
       "before_agent_finalize",
       "before_compaction",
+      "before_message_write",
       "before_prompt_build",
       "before_tool_call",
       "gateway_stop",
@@ -266,6 +267,69 @@ describe("a session the owner shares with others", () => {
     assert.equal(memoryTool(owner(), { requester: { channel: "telegram", senderId: "9", senderIsOwner: false } }).block, true);
   });
 
+  describe("when another sender's message joins the owner's running turn", () => {
+    // OpenClaw's collaborative steering: the message is written to the session while the owner's
+    // run goes on, with no new prompt build.
+    const run = (id) => ({ ...owner(), runId: id });
+    const written = (senderIsOwner) => ({
+      message: { role: "user", content: "which database do the billing invoices use?", __openclaw: senderIsOwner === undefined ? {} : { senderIsOwner } },
+      sessionKey: KEY,
+    });
+
+    it("refuses the memory tools and recall, and saves nothing, to the turn's end", async () => {
+      await oc.hooks.before_prompt_build({ prompt: "SLOW please check the hosts", currentUserMessage: "SLOW please check the hosts", messages: [] }, run("a"));
+      assert.equal(memoryTool(owner()), undefined);
+      const before = api.requests.length;
+      oc.hooks.before_message_write(written(undefined), { agentId: "main", sessionKey: KEY });
+
+      assert.equal(memoryTool(owner()).block, true);
+      assert.equal(memoryTool(owner(), { sessionKey: `${KEY}:active-memory:a1b2`, sessionId: "r1", trigger: "manual" }).block, true);
+      // A later prompt build of the same run, such as a retry, does not give it back.
+      assert.equal(await oc.hooks.before_prompt_build({ prompt: "SLOW please check the hosts", currentUserMessage: "SLOW please check the hosts", messages: [] }, run("a")), undefined);
+      assert.equal(memoryTool(owner()).block, true);
+      await oc.hooks.after_tool_call({ toolName: "exec", params: { command: "ls" } }, { sessionId: "s1", sessionKey: KEY, toolName: "exec" });
+      const out = await oc.hooks.before_agent_finalize(
+        { sessionId: "s1", stopHookActive: false, lastAssistantMessage: "Which database should the billing invoices use?" },
+        run("a"),
+      );
+      assert.equal(out, undefined);
+      await oc.hooks.agent_end({ messages: [{ role: "assistant", content: "MySQL." }], success: true }, run("a"));
+      assert.equal(api.requests.length, before);
+      assert.deepEqual(world.state("s1").exchanges ?? [], []);
+
+      // The owner's next turn has them back.
+      await oc.hooks.before_prompt_build({ prompt: "thanks", currentUserMessage: "thanks", messages: [] }, run("b"));
+      assert.equal(memoryTool(owner()), undefined);
+    });
+
+    it("refuses OpenClaw's own reads for that session, and for no other", async () => {
+      await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, run("a"));
+      oc.hooks.before_message_write(written(false), { agentId: "main", sessionKey: KEY });
+      const open = (sessionKey) =>
+        oc.capabilities[0].providerRuntime.open({
+          agentId: "main",
+          context: { authority: { kind: "session", sessionKey, sandboxed: false, audience: { kind: "owner-private", agentId: "main" } }, assertCurrent() {} },
+        });
+      const searches = () => api.routes().filter((route) => route === "POST /v2/memory/search").length;
+      const before = searches();
+      await assert.rejects((await open(KEY)).provider.search({ query: "billing" }), /owner's own memory/);
+      await assert.rejects((await open(`${KEY}:active-memory:a1b2`)).provider.search({ query: "billing" }), /owner's own memory/);
+      assert.equal(searches(), before);
+      await (await open("agent:main:telegram:direct:42")).provider.search({ query: "billing" });
+      assert.equal(searches(), before + 1);
+    });
+
+    it("keeps the turn the owner's when the message is the owner's own, or written to another session", async () => {
+      await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, run("a"));
+      oc.hooks.before_message_write(written(true), { agentId: "main", sessionKey: KEY });
+      oc.hooks.before_message_write({ ...written(undefined), sessionKey: "agent:main:telegram:direct:7" }, { agentId: "main", sessionKey: "agent:main:telegram:direct:7" });
+      oc.hooks.before_message_write({ message: { role: "assistant", content: "On it." }, sessionKey: KEY }, { agentId: "main", sessionKey: KEY });
+      assert.equal(memoryTool(owner()), undefined);
+      await oc.hooks.before_agent_finalize({ sessionId: "s1", stopHookActive: false, lastAssistantMessage: "Done." }, run("a"));
+      assert.equal(world.state("s1").exchanges.length, 1);
+    });
+  });
+
   it("saves nothing and sends nothing back from anyone else's turn, when the owner's ended unseen", async () => {
     await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, owner());
     // The owner's turn stopped before finalize or agent_end.
@@ -302,6 +366,22 @@ describe("the command", () => {
   it("asks for an operator scope, so OpenClaw tells it whether the sender is the owner", () => {
     assert.deepEqual(command().requiredScopes, ["operator.admin"]);
     assert.equal(command().requireAuth, true);
+  });
+
+  it("names the account it is signed in as only where the answer reaches the owner alone", async () => {
+    const said = "Alexein for OpenClaw\n- API key: signed in as ada@example.com (Acme) on 2026-12-10\n- Paused: no";
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alexein-node-"));
+    const node = path.join(dir, "node");
+    fs.writeFileSync(node, `#!/bin/sh\ncat > /dev/null\nprintf '%s' '${said}'\n`, { mode: 0o755 });
+    oc = fakeApi$("full");
+    plugin({ env: world.env, node }).register(oc.api);
+    const status = (sessionKey) =>
+      oc.commands[0].handler({ args: "status", senderIsOwner: true, isAuthorizedSender: true, channel: "telegram", config: {}, sessionKey });
+    assert.equal((await status("agent:main:telegram:direct:42")).text, said);
+    const group = (await status("agent:main:telegram:group:-100")).text;
+    assert.match(group, /^- API key: signed in \(2026-12-10\)$/m);
+    assert.doesNotMatch(group, /ada@example\.com|Acme/);
+    fs.rmSync(dir, { recursive: true });
   });
 
   it("refuses anyone else, and says what it takes", async () => {

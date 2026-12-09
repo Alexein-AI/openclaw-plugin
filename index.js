@@ -9,6 +9,8 @@
 //   before_prompt_build     a session's first turn starts it (session-start: how Alexein is used,
 //                           and the owner's profile, into the system prompt); every turn's message
 //                           is looked up (prompt) and what it finds goes before the message
+//   before_message_write    another sender's message joining the owner's running turn ends the
+//                           owner's hold on that turn
 //   after_tool_call         a file changed or a command run (tool, tool-failed)
 //   before_agent_finalize   the turn's reply is recorded (stop); a reply that asks what memory may
 //                           hold is sent back for one more pass
@@ -24,7 +26,8 @@
 // shares with others can hold turns of both. Only a turn OpenClaw marks as the owner's own
 // (`memoryAudience.kind === "owner-private"`: the owner's direct chats, the CLI, the dashboard) is
 // looked up or saved, and the memory tools run only while the session's current turn is one: a
-// group, a channel, or anyone else's turn never reads or writes it. Every hook fails quietly: a
+// group, a channel, anyone else's turn, or an owner's turn another sender's message joined
+// (OpenClaw's collaborative steering) never reads or writes it. Every hook fails quietly: a
 // turn never waits on Alexein longer than the script's own budgets, and never stops on it.
 
 import { spawn } from "node:child_process";
@@ -136,6 +139,8 @@ const isOwner = (ctx) => ctx?.memoryAudience?.kind === "owner-private";
 const notOwners = (ctx) => (ctx?.memoryAudience !== undefined && !isOwner(ctx)) || ctx?.requester?.senderIsOwner === false;
 /** Active Memory's recall runs in a session of its own under the turn's: `<turn's key>:active-memory:<id>`. */
 const RECALL_SESSION = /^(.+):active-memory:[^:]+$/;
+/** The session whose turn a key's reads are for: a recall session's are its turn's. */
+const turnOf = (key) => RECALL_SESSION.exec(String(key ?? ""))?.[1] ?? String(key ?? "");
 /** A subagent's turns are the agent's own messages, not the owner's. */
 const isSubagent = (ctx) => /:subagent:/.test(String(ctx?.sessionKey ?? ""));
 /** Scheduled and heartbeat turns are not the owner talking. */
@@ -168,6 +173,11 @@ export function privateChat(ctx) {
   return kind === "" && Array.isArray(ctx?.gatewayClientScopes);
 }
 
+/** A status with the account it is signed in as left out, for a chat others may read. */
+export function withoutAccount(status) {
+  return status.replace(/^(- API key: )signed in as .+?(?: on (\d{4}-\d{2}-\d{2}))?$/m, (_, line, at) => `${line}signed in${at ? ` (${at})` : ""}`);
+}
+
 const SUBCOMMANDS = { status: "status", pause: "pause", resume: "resume", "sign-in": "sign-in", signin: "sign-in" };
 
 export function plugin({ env = process.env, node = "node" } = {}) {
@@ -188,6 +198,10 @@ export function plugin({ env = process.env, node = "node" } = {}) {
       const sessions = new Map();
       /** The session keys and ids whose current turn is the owner's own. */
       const owned = new Set();
+      /** By session key: the owner's latest turn there ({ run, sid }), and the run of theirs another
+       *  sender's message joined. */
+      const turns = new Map();
+      const joined = new Map();
       const idOf = (ctx, event) => String(event?.sessionId ?? ctx?.sessionId ?? ctx?.sessionKey ?? "");
       const cwdOf = (ctx, event) => String(event?.cwd ?? ctx?.workspaceDir ?? process.cwd());
       /** Whether the turn a hook runs in is the owner's own, as its session's last prompt build said. */
@@ -203,7 +217,7 @@ export function plugin({ env = process.env, node = "node" } = {}) {
       // The slot's owner: OpenClaw reads memory through Alexein, Active Memory recalls with the
       // memory tools, and the turn before compaction saves through this plugin's flush tool.
       api.registerMemoryCapability?.({
-        providerRuntime: providerRuntime(env),
+        providerRuntime: providerRuntime(env, (key) => joined.has(turnOf(key))),
         recallToolNames: RECALL_TOOLS,
         providerFlushPlanResolver: () => flushPlan(env),
       });
@@ -215,8 +229,14 @@ export function plugin({ env = process.env, node = "node" } = {}) {
 
       // Decided again on every turn: a session the owner shares holds other people's turns too.
       const ownTurn = (ctx) => {
-        const mine = isOwner(ctx) && !isSubagent(ctx) && isUserTurn(ctx);
+        const key = String(ctx?.sessionKey ?? "");
+        const run = ctx?.runId;
+        const mine = isOwner(ctx) && !isSubagent(ctx) && isUserTurn(ctx) && !(run && joined.get(key) === run);
         for (const id of [ctx?.sessionKey, ctx?.sessionId]) if (id) owned[mine ? "add" : "delete"](String(id));
+        if (mine) {
+          turns.set(key, { run, sid: ctx?.sessionId });
+          joined.delete(key);
+        } else turns.delete(key);
         return mine;
       };
       // Before any other plugin's prompt hook, so the memory tools answer Active Memory's recall
@@ -246,6 +266,19 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         if (state.start) result.appendSystemContext = state.start;
         if (recall) result.prependContext = recall;
         return result;
+      });
+
+      // OpenClaw's collaborative steering adds a message sent while a turn runs to that turn, with
+      // no new prompt build. One not marked as the owner's makes the turn no longer theirs alone: to
+      // its end nothing is looked up or saved, and the memory tools refuse.
+      api.on("before_message_write", (event, ctx) => {
+        const key = String(event?.sessionKey ?? ctx?.sessionKey ?? "");
+        const turn = turns.get(key);
+        const message = event?.message;
+        if (!turn || message?.role !== "user" || message.__openclaw?.senderIsOwner === true) return;
+        turns.delete(key);
+        if (turn.run) joined.set(key, turn.run);
+        for (const id of [key, turn.sid]) if (id) owned.delete(String(id));
       });
 
       api.on("before_tool_call", (event, ctx) => {
@@ -340,7 +373,9 @@ export function plugin({ env = process.env, node = "node" } = {}) {
           if (action === "sign-in" && !privateChat(ctx))
             return { text: "Send /alexein sign-in in a direct chat with your agent: its answer is for you alone." };
           const said = await runs(action, {}, COMMAND_BUDGET);
-          return { text: said || "Alexein did not answer; try again in a moment." };
+          if (!said) return { text: "Alexein did not answer; try again in a moment." };
+          // So is the account it is signed in as: a status elsewhere leaves it out.
+          return { text: action === "status" && !privateChat(ctx) ? withoutAccount(said) : said };
         },
       });
     },
