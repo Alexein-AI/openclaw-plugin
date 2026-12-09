@@ -280,15 +280,24 @@ export function plugin({ env = process.env, node = "node" } = {}) {
 
       api.registerCommand?.({
         name: "alexein",
-        description: "Alexein memory: status, pause, resume, or sign-in.",
+        description: "Alexein memory: status, pause, resume, sign-in, or code (the sign-in page's code).",
         acceptsArgs: true,
         requireAuth: true,
         exposeSenderIsOwner: true,
         handler: async (ctx) => {
           if (ctx?.senderIsOwner !== true) return { text: "Only this agent's owner can manage its Alexein memory." };
-          const asked = String(ctx?.args ?? "").trim().toLowerCase() || "status";
+          const [word, ...rest] = String(ctx?.args ?? "").trim().split(/\s+/);
+          const asked = word.toLowerCase() || "status";
+          // The code the sign-in page shows where no browser can open here, as it was typed.
+          if (asked === "code") {
+            const code = rest.join("");
+            if (!code) return { text: "Give the code the sign-in page showed: /alexein code <the code>." };
+            const said = await runs("sign-in-code", { code }, COMMAND_BUDGET);
+            return { text: said || "Alexein did not answer; try again in a moment." };
+          }
           const action = SUBCOMMANDS[asked];
-          if (!action) return { text: "Use /alexein status, /alexein pause, /alexein resume or /alexein sign-in." };
+          if (!action)
+            return { text: "Use /alexein status, /alexein pause, /alexein resume, /alexein sign-in or /alexein code." };
           const said = await runs(action, {}, COMMAND_BUDGET);
           return { text: said || "Alexein did not answer; try again in a moment." };
         },

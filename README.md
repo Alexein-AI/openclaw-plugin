@@ -51,8 +51,10 @@ memory tools read-only (no `memory_add`), put `"tools_save": false` in `~/.confi
 `ALEXEIN_TOOLS_SAVE=false`).
 
 If you leave the sign-in, it opens again at most once a day, three times in all; after **Cancel** it never opens by
-itself again. A Gateway on a server with no display, over SSH or in CI never opens a browser: put a key in
-`~/.config/alexein/hooks.json` there instead (below). The key the sign-in makes is a personal key labelled
+itself again. A Gateway on a server with no display, over SSH or in CI never opens a browser: there `/alexein sign-in` gives you
+an address instead. Open it in a browser on any computer, sign in and select **Allow**; the page shows a code, which
+you send back with `/alexein code <the code>` within 10 minutes. A key in `~/.config/alexein/hooks.json` works there
+too (below). The key the sign-in makes is a personal key labelled
 **OpenClaw · your computer's name**, listed under **My memory › Personal keys**, and kept in
 `~/.alexein/hooks/openclaw/`, readable only by you. Instead, a key of your own can go in `api_key` in
 `~/.config/alexein/hooks.json` (a personal key from **My memory › Personal keys**, **Read and write**; or
@@ -91,7 +93,9 @@ asking. `ALEXEIN_SIGN_IN=0` keeps the sign-in from opening on its own. Set these
 - `/alexein pause`: nothing is recorded or sent, and nothing is recalled, until you resume. The memory tools still
   work.
 - `/alexein resume`: turns recall and saving back on.
-- `/alexein sign-in`: opens the browser sign-in now.
+- `/alexein sign-in`: opens the browser sign-in now, or, where no browser can open, gives the address to open
+  elsewhere.
+- `/alexein code <the code>`: finishes that sign-in with the code the page showed.
 
 ## OpenClaw's own memory features
 

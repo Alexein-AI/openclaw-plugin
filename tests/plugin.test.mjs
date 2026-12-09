@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import entry, { asClaudeTool, contextOf, HOST, lastReply, plugin, reasonOf, SCRIPT, SERVER } from "../index.js";
@@ -246,6 +248,48 @@ describe("the command", () => {
     assert.match(out.text, /Only this agent's owner/);
     const odd = await command().handler({ args: "forget", senderIsOwner: true, isAuthorizedSender: true, channel: "cli" });
     assert.match(odd.text, /\/alexein status/);
+  });
+});
+
+describe("the sign-in code", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api, { key: false });
+  });
+
+  /** A stand-in for node that keeps what the plugin ran and what it wrote, and answers as the script would. */
+  function standIn() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alexein-node-"));
+    const seen = path.join(dir, "seen.json");
+    const node = path.join(dir, "node");
+    fs.writeFileSync(
+      node,
+      `#!/bin/sh\nin=$(cat)\nprintf '%s\\n%s' "$*" "$in" > "${seen}"\necho "Signed in to Alexein."\n`,
+      { mode: 0o755 },
+    );
+    return { node, seen: () => fs.readFileSync(seen, "utf8").split("\n") };
+  }
+
+  it("hands the owner's code to the script as it was typed, and refuses anyone else's", async () => {
+    const fake = standIn();
+    oc = fakeApi$("full");
+    plugin({ env: world.env, node: fake.node }).register(oc.api);
+    const code = "Ab3_dEf-" + "x".repeat(35);
+    const out = await oc.commands[0].handler({ args: `code  ${code} `, senderIsOwner: true, isAuthorizedSender: true, channel: "telegram" });
+    assert.equal(out.text, "Signed in to Alexein.");
+    const [argv, stdin] = fake.seen();
+    assert.match(argv, /alexein_hooks\.mjs run openclaw sign-in-code$/);
+    assert.deepEqual(JSON.parse(stdin), { code });
+
+    const empty = await oc.commands[0].handler({ args: "code", senderIsOwner: true, isAuthorizedSender: true, channel: "cli" });
+    assert.match(empty.text, /\/alexein code <the code>/);
+    fs.rmSync(path.dirname(fake.node), { recursive: true });
+    const other = standIn();
+    oc = fakeApi$("full");
+    plugin({ env: world.env, node: other.node }).register(oc.api);
+    const refused = await oc.commands[0].handler({ args: `code ${code}`, senderIsOwner: false, isAuthorizedSender: true, channel: "telegram" });
+    assert.match(refused.text, /Only this agent's owner/);
+    assert.throws(() => other.seen());
   });
 });
 
