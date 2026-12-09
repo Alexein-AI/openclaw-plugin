@@ -90,19 +90,35 @@ export async function until(check, ms = 8000) {
   return false;
 }
 
-/** OpenClaw's plugin API as far as this plugin uses it: hooks kept by name, and the command and
- *  memory capability it registers. */
+/** OpenClaw's plugin API as far as this plugin uses it: each hook's handlers run in turn, highest
+ *  priority first, as OpenClaw runs them, the last answer kept; and the command, tools and memory
+ *  capability it registers. */
 export function fakeApi$(registrationMode = "full") {
   const hooks = {};
+  const handlers = {};
   const commands = [];
+  const tools = [];
   const capabilities = [];
   const api = {
     registrationMode,
-    on: (name, handler) => (hooks[name] = handler),
+    on(name, handler, options = {}) {
+      (handlers[name] ??= []).push({ handler, priority: options.priority ?? 0 });
+      handlers[name].sort((a, b) => b.priority - a.priority);
+      const listed = handlers[name];
+      hooks[name] =
+        listed.length === 1
+          ? handler
+          : async (event, ctx) => {
+              let answer;
+              for (const { handler: run } of listed) answer = (await run(event, ctx)) ?? answer;
+              return answer;
+            };
+    },
     registerCommand: (command) => commands.push(command),
+    registerTool: (factory, options) => tools.push({ factory, options }),
     registerMemoryCapability: (capability) => capabilities.push(capability),
   };
-  return { api, hooks, commands, capabilities };
+  return { api, hooks, commands, tools, capabilities };
 }
 
 /** The agent context of a turn: the owner's own direct chat unless `audience` says otherwise. */

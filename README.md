@@ -93,10 +93,24 @@ asking. `ALEXEIN_SIGN_IN=0` keeps the sign-in from opening on its own. Set these
 - `/alexein resume`: turns recall and saving back on.
 - `/alexein sign-in`: opens the browser sign-in now.
 
+## OpenClaw's own memory features
+
+With the plugin in the memory slot, OpenClaw's own memory features read and save through Alexein, on your own turns
+only:
+
+- **`openclaw memory status`** shows whether the plugin is signed in, and the Gateway's `memory.search` (version 2),
+  `memory.get` and `memory.status` answer from your memory. Alexein ranks what it finds without scores, so a search
+  with a minimum score finds nothing and says why.
+- **Active Memory**, when you turn it on, looks things up with the memory tools before the agent replies. It needs the
+  memory tools listed directly to the agent: set `tools.toolSearch` to `false`.
+- **The memory flush before compaction** saves what should last from the conversation to your memory, as notes, with
+  the plugin's own `alexein_flush_save` tool. It runs when recall and saving are on and the memory tools may save.
+
+`openclaw memory search` stays with the built-in memory: OpenClaw runs it only for `memory-core`. Ask your agent, or
+use the Gateway's `memory.search`, instead.
+
 ### What it does not do in OpenClaw
 
-- **OpenClaw's own memory features.** `openclaw memory search`, Active Memory and the memory flush before compaction
-  belong to the built-in memory; with this plugin in the slot, the agent uses Alexein's memory tools instead.
 - **Recall before a file's first edit** (`ALEXEIN_RECALL_BEFORE_EDIT=1` in the other plugins) has no effect: OpenClaw's
   tool hooks cannot add context to the model's input.
 

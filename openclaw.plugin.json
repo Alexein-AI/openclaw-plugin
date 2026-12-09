@@ -8,7 +8,8 @@
     "onStartup": true
   },
   "contracts": {
-    "conversationAccess": ["read"]
+    "conversationAccess": ["read"],
+    "tools": ["alexein_flush_save"]
   },
   "mcpServers": {
     "alexein": {

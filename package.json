@@ -8,6 +8,7 @@
   },
   "files": [
     "index.js",
+    "memory.js",
     "openclaw.plugin.json",
     "scripts/alexein_hooks.mjs",
     "skills/alexein-memory/SKILL.md",

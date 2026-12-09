@@ -17,7 +17,8 @@
 //   session_end, gateway_stop
 //
 // The memory tools are the script's own MCP server, on the same sign-in, declared in
-// openclaw.plugin.json with the memory skill.
+// openclaw.plugin.json with the memory skill. OpenClaw's own memory features (its memory search and
+// status, Active Memory, the flush before compaction) read and save through memory.js.
 //
 // The owner's memory is theirs alone. Only turns OpenClaw marks as the owner's own
 // (`memoryAudience.kind === "owner-private"`: the owner's direct chats, the CLI, the dashboard)
@@ -27,6 +28,8 @@
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+import { FLUSH_TOOL, flushPlan, flushTool, providerRuntime, RECALL_TOOLS } from "./memory.js";
 
 export const HOST = "openclaw";
 /** The memory tools' server, as openclaw.plugin.json names it: its tools are `alexein__<tool>`. */
@@ -126,6 +129,8 @@ export function lastReply(messages) {
 }
 
 const isOwner = (ctx) => ctx?.memoryAudience?.kind === "owner-private";
+/** Active Memory's recall runs in a session of its own under the turn's: `<turn's key>:active-memory:<id>`. */
+const RECALL_SESSION = /^(.+):active-memory:[^:]+$/;
 /** A subagent's turns are the agent's own messages, not the owner's. */
 const isSubagent = (ctx) => /:subagent:/.test(String(ctx?.sessionKey ?? ""));
 /** Scheduled and heartbeat turns are not the owner talking. */
@@ -153,21 +158,38 @@ export function plugin({ env = process.env, node = "node" } = {}) {
       const owned = new Set();
       const idOf = (ctx, event) => String(event?.sessionId ?? ctx?.sessionId ?? ctx?.sessionKey ?? "");
       const cwdOf = (ctx, event) => String(event?.cwd ?? ctx?.workspaceDir ?? process.cwd());
-      const ownedSession = (ctx) =>
-        [ctx?.sessionKey, ctx?.sessionId].some((id) => id !== undefined && owned.has(String(id)));
+      const ownedSession = (ctx) => {
+        const key = String(ctx?.sessionKey ?? "");
+        const under = RECALL_SESSION.exec(key)?.[1];
+        return [key, ctx?.sessionId, under].some((id) => id && owned.has(String(id)));
+      };
 
-      // The slot's owner. Memory here is the script's own: OpenClaw's memory search, Active Memory
-      // and its pre-compaction flush are not served by this plugin.
-      api.registerMemoryCapability?.({});
+      // The slot's owner: OpenClaw reads memory through Alexein, Active Memory recalls with the
+      // memory tools, and the turn before compaction saves through this plugin's flush tool.
+      api.registerMemoryCapability?.({
+        providerRuntime: providerRuntime(env),
+        recallToolNames: RECALL_TOOLS,
+        providerFlushPlanResolver: () => flushPlan(env),
+      });
       // A passive memory backend load honours only the memory capability. Registering the hooks
       // starts nothing: the script runs only when a hook fires.
       if (api.registrationMode === "memory-backend") return;
 
+      api.registerTool?.((ctx) => flushTool(env, ctx), { name: FLUSH_TOOL });
+
+      const ownTurn = (ctx) => {
+        if (!isOwner(ctx) || isSubagent(ctx) || !isUserTurn(ctx)) return false;
+        for (const id of [ctx.sessionKey, ctx.sessionId]) if (id) owned.add(String(id));
+        return true;
+      };
+      // Before any other plugin's prompt hook, so the memory tools answer Active Memory's recall
+      // in the turn's first prompt build as well.
+      api.on("before_prompt_build", (_event, ctx) => void ownTurn(ctx), { priority: 100 });
+
       api.on("before_prompt_build", async (event, ctx) => {
-        if (!isOwner(ctx) || isSubagent(ctx) || !isUserTurn(ctx)) return;
+        if (!ownTurn(ctx)) return;
         const sid = idOf(ctx);
         if (!sid) return;
-        for (const id of [ctx.sessionKey, ctx.sessionId]) if (id) owned.add(String(id));
         const cwd = cwdOf(ctx);
         let state = sessions.get(sid);
         const jobs = [];
