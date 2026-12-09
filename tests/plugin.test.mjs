@@ -442,8 +442,10 @@ describe("pieces", () => {
     assert.equal(lastReply(undefined), "");
   });
 
-  it("carries the hooks script with an OpenClaw host", () => {
-    const script = fs.readFileSync(SCRIPT, "utf8");
-    assert.match(script, /host\("openclaw", "OpenClaw", \{ client: "openclaw", tools: true \}\)/);
+  it("carries the hooks script with an OpenClaw host: its sign-in, its commands, and no browser opened by itself", async () => {
+    const { HOSTS } = await import(SCRIPT);
+    assert.equal(HOSTS.openclaw.client, "openclaw");
+    assert.equal(HOSTS.openclaw.commands, "/alexein ");
+    assert.equal(HOSTS.openclaw.away, true);
   });
 });

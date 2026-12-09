@@ -107,7 +107,8 @@ asking. `ALEXEIN_SIGN_IN=0` keeps the sign-in from opening on its own. Set these
 ## OpenClaw's own memory features
 
 With the plugin in the memory slot, OpenClaw's own memory features read and save through Alexein, on your own
-turns, and for the Gateway's operators (its `memory.search`, `memory.get` and `memory.status`):
+turns, and for the Gateway's admins, with the `operator.admin` scope (its `memory.search`, `memory.get` and
+`memory.status`):
 
 - **`openclaw memory status`** shows whether the plugin is signed in, and the Gateway's `memory.search` (version 2),
   `memory.get` and `memory.status` answer from your memory. Alexein ranks what it finds without scores, so a search

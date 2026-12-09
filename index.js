@@ -41,6 +41,8 @@ export const SCRIPT = fileURLToPath(new URL("./scripts/alexein_hooks.mjs", impor
  *  all under OpenClaw's own hook budgets (15 seconds for prompt and finalize hooks). */
 const BUDGET = { "session-start": 10, prompt: 10, stop: 10, tool: 5, "tool-failed": 5, flush: 4 };
 const COMMAND_BUDGET = 15;
+/** /alexein code: the script gives the code's exchange 30 seconds, so the key it makes is always kept. */
+const CODE_BUDGET = 40;
 
 /** OpenClaw's tools by Claude Code's names, which the script reads. */
 export function asClaudeTool(name, params) {
@@ -328,7 +330,7 @@ export function plugin({ env = process.env, node = "node" } = {}) {
           if (asked === "code") {
             const code = rest.join("");
             if (!code) return { text: "Give the code the sign-in page showed: /alexein code <the code>." };
-            const said = await runs("sign-in-code", { code }, COMMAND_BUDGET);
+            const said = await runs("sign-in-code", { code }, CODE_BUDGET);
             return { text: said || "Alexein did not answer; try again in a moment." };
           }
           const action = SUBCOMMANDS[asked];

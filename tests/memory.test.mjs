@@ -126,9 +126,11 @@ describe("search", () => {
     assert.ok(!api.routes().includes("POST /v2/memory/search"));
   });
 
-  it("answers the Gateway's operators", async () => {
-    const page = await (await reader({ kind: "operator", scopes: ["operator.read"] })).search({ query: "invoices" });
+  it("answers the Gateway's admins, and no other operator", async () => {
+    const page = await (await reader({ kind: "operator", scopes: ["operator.admin"] })).search({ query: "invoices" });
     assert.equal(page.hits.length, 2);
+    const other = await reader({ kind: "operator", scopes: ["operator.read", "operator.write"] });
+    await assert.rejects(other.search({ query: "invoices" }), /owner's own memory/);
   });
 
   for (const [label, authority] of [
@@ -344,7 +346,9 @@ describe("Active Memory's recall", () => {
 describe("pieces", () => {
   it("reads who may read", () => {
     assert.equal(mayRead(callerOf(owner()), "main"), true);
-    assert.equal(mayRead(callerOf({ kind: "operator", scopes: [] }), "main"), true);
+    assert.equal(mayRead(callerOf({ kind: "operator", scopes: ["operator.admin"] }), "main"), true);
+    assert.equal(mayRead(callerOf({ kind: "operator", scopes: ["operator.read"] }), "main"), false);
+    assert.equal(mayRead(callerOf({ kind: "operator", scopes: [] }), "main"), false);
     assert.equal(mayRead(callerOf({ kind: "host", operation: "status" }), "main"), false);
     assert.equal(mayRead(undefined, "main"), false);
   });

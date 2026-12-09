@@ -36,6 +36,9 @@ const CAPABILITIES = Object.freeze({
 /** The start of a reference made for a line with no ref of its own; Alexein's refs have no colon. */
 export const KNOWN = "known:";
 
+/** The Gateway's own admin scope: on a chat surface the owner holds it, as a Gateway admin does. */
+const ADMIN = "operator.admin";
+
 const NOT_YOURS = "Alexein is the owner's own memory: this caller may not read it.";
 
 /** The hooks' configuration, with what the API said of the key where it was not yet known. */
@@ -52,10 +55,10 @@ function notOnline(cfg) {
   return "not signed in: /alexein sign-in, or a personal key in ALEXEIN_API_KEY";
 }
 
-/** The owner's own turns (owner-private, for this agent) and the Gateway's operators; no one else. */
+/** The owner's own turns (owner-private, for this agent) and the Gateway's admins; no one else. */
 export function mayRead(context, agentId) {
   const authority = context?.authority;
-  if (authority?.kind === "operator") return true;
+  if (authority?.kind === "operator") return authority.scopes?.includes(ADMIN) === true;
   const audience = authority?.kind === "session" ? authority.audience : undefined;
   return audience?.kind === "owner-private" && audience.agentId === agentId;
 }
