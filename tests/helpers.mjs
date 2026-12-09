@@ -1,4 +1,4 @@
-// What the tests share: a stand-in for Alexein's API on 127.0.0.1 that records each request and
+// What the tests share: a stand-in for Alexein's API on 127.0.0.1 that keeps each request and
 // answers by route, and a scratch home for the hooks script's state. The script runs for real, as
 // OpenClaw runs it; nothing beyond this computer is reached, and no browser is ever opened.
 
@@ -50,9 +50,9 @@ export async function fakeApi(answers = {}) {
       res.end(JSON.stringify(answer));
     });
   });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   api.url = `http://127.0.0.1:${server.address().port}`;
-  api.close = () => new Promise((done) => server.close(done));
+  api.close = () => new Promise((resolve) => server.close(resolve));
   api.routes = () => api.requests.map((r) => r.route);
   return api;
 }
@@ -76,7 +76,7 @@ export function scratch(api, { key = true } = {}) {
     env,
     data,
     state: (sid) => JSON.parse(fs.readFileSync(path.join(data, "sessions", `${sid}.json`), "utf8")),
-    done: () => fs.rmSync(home, { recursive: true, force: true }),
+    remove: () => fs.rmSync(home, { recursive: true, force: true }),
   };
 }
 
@@ -85,13 +85,13 @@ export async function until(check, ms = 8000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await check()) return true;
-    await new Promise((done) => setTimeout(done, 50));
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return false;
 }
 
-/** OpenClaw's plugin API as far as this plugin uses it: hooks kept by name, the command and the
- *  memory capability recorded. */
+/** OpenClaw's plugin API as far as this plugin uses it: hooks kept by name, and the command and
+ *  memory capability it registers. */
 export function fakeApi$(registrationMode = "full") {
   const hooks = {};
   const commands = [];

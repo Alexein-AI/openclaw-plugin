@@ -25,22 +25,22 @@ function load(mode = "full") {
 afterEach(async () => {
   if (api) await api.close();
   api = null;
-  world?.done();
+  world?.remove();
 });
 
 describe("what it declares", () => {
   it("is a memory plugin, with the memory tools as the script's own server, and the skill", () => {
-    const manifest = read("openclaw.plugin.json");
-    assert.equal(manifest.id, "alexein");
-    assert.equal(manifest.kind, "memory");
-    assert.deepEqual(manifest.contracts.conversationAccess, ["read"]);
-    assert.equal(manifest.activation.onStartup, true);
-    assert.deepEqual(manifest.mcpServers[SERVER], {
+    const declared = read("openclaw.plugin.json");
+    assert.equal(declared.id, "alexein");
+    assert.equal(declared.kind, "memory");
+    assert.deepEqual(declared.contracts.conversationAccess, ["read"]);
+    assert.equal(declared.activation.onStartup, true);
+    assert.deepEqual(declared.mcpServers[SERVER], {
       transport: "stdio",
       command: "node",
       args: ["./scripts/alexein_hooks.mjs", "run", HOST, "mcp"],
     });
-    assert.deepEqual(manifest.skills, ["./skills"]);
+    assert.deepEqual(declared.skills, ["./skills"]);
     const skill = fs.readFileSync(new URL("../skills/alexein-memory/SKILL.md", import.meta.url), "utf8");
     assert.match(skill, /^---\nname: alexein-memory\ndescription: "How to use Alexein/);
   });
@@ -110,7 +110,7 @@ describe("an owner's session", () => {
     assert.equal(again.prependContext, undefined);
   });
 
-  it("records each exchange with its files and commands, and sends five at a time", async () => {
+  it("saves each exchange with its files and commands, and sends five at a time", async () => {
     for (let n = 0; n < 5; n++) {
       await oc.hooks.before_prompt_build({ prompt: `short ${n}`, currentUserMessage: `short ${n}`, messages: [] }, turn("s1"));
       const tools = { sessionId: "s1", sessionKey: "agent:main:s1" };
@@ -121,7 +121,7 @@ describe("an owner's session", () => {
         turn("s1"),
       );
       assert.equal(out, undefined);
-      // agent_end after a finalize records nothing twice.
+      // agent_end after a finalize saves nothing twice.
       await oc.hooks.agent_end({ messages: [], success: true }, turn("s1"));
       if (n === 0) {
         const exchanges = world.state("s1").exchanges;
@@ -139,7 +139,7 @@ describe("an owner's session", () => {
     assert.deepEqual(add.body.items[1].author, { name: "OpenClaw" });
   });
 
-  it("records the turn at agent_end when the harness has no finalize step", async () => {
+  it("saves the turn at agent_end when the harness has no finalize step", async () => {
     await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, turn("s1"));
     const messages = [
       { role: "user", content: "short" },
@@ -265,7 +265,7 @@ describe("signed out", () => {
   });
 
   it("offers the sign-in as the memory tools' one tool", async () => {
-    const child = spawn("node", [SCRIPT, "run", HOST, "mcp"], { env: world.env, stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn("node", [SCRIPT, "run", HOST, "mcp"], { env: world.env });
     let out = "";
     child.stdout.on("data", (chunk) => (out += chunk));
     const send = (m) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
