@@ -1,0 +1,309 @@
+// The plugin as OpenClaw loads it: what it declares and registers, and a session's hooks run in
+// turn, with the hooks script running for real against a stand-in API on 127.0.0.1.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import { afterEach, beforeEach, describe, it } from "node:test";
+
+import entry, { asClaudeTool, contextOf, HOST, lastReply, plugin, reasonOf, SCRIPT, SERVER } from "../index.js";
+import { fakeApi, fakeApi$, KEY, PROFILE, scratch, SEARCH, turn, until } from "./helpers.mjs";
+
+const QUESTION = "How did we set up the billing invoices again?";
+const LINES_START = "Alexein is connected over MCP. It is this person's own memory";
+const read = (file) => JSON.parse(fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+
+let api;
+let world;
+let oc;
+
+function load(mode = "full") {
+  oc = fakeApi$(mode);
+  plugin({ env: world.env }).register(oc.api);
+}
+
+afterEach(async () => {
+  if (api) await api.close();
+  api = null;
+  world?.done();
+});
+
+describe("what it declares", () => {
+  it("is a memory plugin, with the memory tools as the script's own server, and the skill", () => {
+    const manifest = read("openclaw.plugin.json");
+    assert.equal(manifest.id, "alexein");
+    assert.equal(manifest.kind, "memory");
+    assert.deepEqual(manifest.contracts.conversationAccess, ["read"]);
+    assert.equal(manifest.activation.onStartup, true);
+    assert.deepEqual(manifest.mcpServers[SERVER], {
+      transport: "stdio",
+      command: "node",
+      args: ["./scripts/alexein_hooks.mjs", "run", HOST, "mcp"],
+    });
+    assert.deepEqual(manifest.skills, ["./skills"]);
+    const skill = fs.readFileSync(new URL("../skills/alexein-memory/SKILL.md", import.meta.url), "utf8");
+    assert.match(skill, /^---\nname: alexein-memory\ndescription: "How to use Alexein/);
+  });
+
+  it("is a package OpenClaw installs, with its entry and every file it names", () => {
+    const pkg = read("package.json");
+    assert.equal(pkg.name, "@alexein/openclaw");
+    assert.deepEqual(pkg.openclaw.extensions, ["./index.js"]);
+    assert.equal(read("openclaw.plugin.json").version, pkg.version);
+    for (const file of pkg.files) assert.ok(fs.existsSync(new URL(`../${file}`, import.meta.url)), file);
+    assert.equal(entry.id, "alexein");
+    assert.equal(typeof entry.register, "function");
+    assert.deepEqual(entry.configSchema.safeParse(undefined), { success: true, data: {} });
+    assert.equal(entry.configSchema.safeParse([]).success, false);
+  });
+});
+
+describe("what it registers", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api);
+  });
+
+  it("takes the memory slot, its hooks, and the command", () => {
+    load();
+    assert.equal(oc.capabilities.length, 1);
+    assert.deepEqual(Object.keys(oc.hooks).sort(), [
+      "after_tool_call",
+      "agent_end",
+      "before_agent_finalize",
+      "before_compaction",
+      "before_prompt_build",
+      "before_tool_call",
+      "gateway_stop",
+      "session_end",
+    ]);
+    assert.deepEqual(oc.commands.map((c) => c.name), ["alexein"]);
+  });
+
+  it("registers only the memory slot when OpenClaw loads it as a memory backend", () => {
+    load("memory-backend");
+    assert.equal(oc.capabilities.length, 1);
+    assert.deepEqual(oc.hooks, {});
+    assert.deepEqual(oc.commands, []);
+  });
+});
+
+describe("an owner's session", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api);
+    load();
+  });
+
+  it("starts with the lines and the profile in the system prompt, and the message's recall before it", async () => {
+    const out = await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("s1"));
+    assert.ok(out.appendSystemContext.startsWith(LINES_START));
+    assert.ok(out.appendSystemContext.includes(PROFILE.text.split("\n")[1]));
+    assert.match(out.prependContext, /Prefers tabs over spaces\./);
+    const search = api.requests.find((r) => r.route === "POST /v2/memory/search");
+    assert.equal(search.body.query, QUESTION);
+    assert.equal(search.headers.authorization, `Bearer ${KEY}`);
+    assert.match(search.headers["user-agent"], /^alexein-openclaw\//);
+    // A later turn keeps the start, and is not looked up again on the same topic.
+    const again = await oc.hooks.before_prompt_build({ prompt: "thanks", currentUserMessage: "thanks", messages: [] }, turn("s1"));
+    assert.equal(again.appendSystemContext, out.appendSystemContext);
+    assert.equal(again.prependContext, undefined);
+  });
+
+  it("records each exchange with its files and commands, and sends five at a time", async () => {
+    for (let n = 0; n < 5; n++) {
+      await oc.hooks.before_prompt_build({ prompt: `short ${n}`, currentUserMessage: `short ${n}`, messages: [] }, turn("s1"));
+      const tools = { sessionId: "s1", sessionKey: "agent:main:s1" };
+      await oc.hooks.after_tool_call({ toolName: "write", params: { path: "/work/billing/invoices.py" } }, { ...tools, toolName: "write" });
+      await oc.hooks.after_tool_call({ toolName: "exec", params: { command: "pytest -q" }, error: "exit 1" }, { ...tools, toolName: "exec" });
+      const out = await oc.hooks.before_agent_finalize(
+        { sessionId: "s1", stopHookActive: false, lastAssistantMessage: `Reply ${n}.` },
+        turn("s1"),
+      );
+      assert.equal(out, undefined);
+      // agent_end after a finalize records nothing twice.
+      await oc.hooks.agent_end({ messages: [], success: true }, turn("s1"));
+      if (n === 0) {
+        const exchanges = world.state("s1").exchanges;
+        assert.equal(exchanges.length, 1);
+        assert.equal(exchanges[0].user, "short 0");
+        assert.equal(exchanges[0].assistant, "Reply 0.");
+        assert.equal(exchanges[0].work, "Files changed: invoices.py. Commands run: `pytest -q` (failed).");
+      }
+    }
+    assert.ok(await until(() => api.routes().includes("POST /v2/memory/add")), "the batch was sent");
+    const add = api.requests.find((r) => r.route === "POST /v2/memory/add");
+    assert.equal(add.body.items.length, 10);
+    assert.equal(add.body.items[0].session, "openclaw-s1");
+    assert.deepEqual(add.body.items[0].metadata, { app: "openclaw", project: "billing" });
+    assert.deepEqual(add.body.items[1].author, { name: "OpenClaw" });
+  });
+
+  it("records the turn at agent_end when the harness has no finalize step", async () => {
+    await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, turn("s1"));
+    const messages = [
+      { role: "user", content: "short" },
+      { role: "assistant", content: [{ type: "text", text: "Done it." }] },
+    ];
+    await oc.hooks.agent_end({ messages, success: true }, turn("s1"));
+    assert.equal(world.state("s1").exchanges[0].assistant, "Done it.");
+  });
+
+  it("sends what is left at compaction and at the session's end", async () => {
+    await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, turn("s1"));
+    await oc.hooks.before_agent_finalize({ sessionId: "s1", stopHookActive: false, lastAssistantMessage: "Done." }, turn("s1"));
+    await oc.hooks.session_end({ sessionId: "s1", messageCount: 2 }, { sessionId: "s1" });
+    assert.ok(await until(() => api.routes().includes("POST /v2/memory/add")), "the rest was sent");
+    assert.equal(api.requests.find((r) => r.route === "POST /v2/memory/add").body.items.length, 2);
+  });
+
+  it("lets the memory tools run", () => {
+    return oc.hooks
+      .before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, turn("s1"))
+      .then(() => {
+        const ctx = { sessionId: "s1", sessionKey: "agent:main:s1", toolName: `${SERVER}__memory_search` };
+        assert.equal(oc.hooks.before_tool_call({ toolName: ctx.toolName, params: {} }, ctx), undefined);
+      });
+  });
+});
+
+describe("the check before asking", () => {
+  it("sends a reply that asks what memory holds back for one more pass, once", async () => {
+    api = await fakeApi({ "POST /v2/memory/search": [[200, { query: "q", memories: [], notes: [] }], [200, SEARCH]] });
+    world = scratch(api);
+    load();
+    const said = "Set up the storage for the billing invoices in the new service, please.";
+    await oc.hooks.before_prompt_build({ prompt: said, currentUserMessage: said, messages: [] }, turn("s1"));
+    const first = await oc.hooks.before_agent_finalize(
+      { sessionId: "s1", stopHookActive: false, lastAssistantMessage: "Which database should the billing invoices use?" },
+      turn("s1"),
+    );
+    assert.equal(first.action, "revise");
+    assert.match(first.reason, /The billing invoices use MySQL\./);
+    assert.deepEqual(first.retry, { instruction: first.reason, maxAttempts: 1 });
+    const second = await oc.hooks.before_agent_finalize(
+      { sessionId: "s1", stopHookActive: true, lastAssistantMessage: "MySQL, as you decided." },
+      turn("s1"),
+    );
+    assert.equal(second, undefined);
+    const exchanges = world.state("s1").exchanges;
+    assert.equal(exchanges.length, 1);
+    assert.equal(exchanges[0].assistant, "MySQL, as you decided.");
+  });
+});
+
+describe("anyone else's conversation", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api);
+    load();
+  });
+
+  for (const [label, ctx] of [
+    ["a group or channel", turn("g1", { audience: "conversation" })],
+    ["a turn with no audience", turn("n1", { audience: "none" })],
+    ["a subagent", turn("c1", { sessionKey: "agent:main:subagent:helper" })],
+    ["a scheduled turn", turn("h1", { trigger: "heartbeat" })],
+  ]) {
+    it(`${label}: nothing is looked up or saved`, async () => {
+      const out = await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, ctx);
+      assert.equal(out, undefined);
+      await oc.hooks.before_agent_finalize({ sessionId: ctx.sessionId, stopHookActive: false, lastAssistantMessage: "Hi." }, ctx);
+      await oc.hooks.agent_end({ messages: [], success: true }, ctx);
+      assert.deepEqual(api.requests, []);
+    });
+  }
+
+  it("refuses the memory tools there", async () => {
+    await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("g1", { audience: "conversation" }));
+    const ctx = { sessionId: "g1", sessionKey: "agent:main:g1", toolName: `${SERVER}__memory_search` };
+    const out = oc.hooks.before_tool_call({ toolName: ctx.toolName, params: { query: "x" } }, ctx);
+    assert.equal(out.block, true);
+    assert.match(out.blockReason, /owner's own memory/);
+    // Other tools are not this plugin's to refuse.
+    assert.equal(oc.hooks.before_tool_call({ toolName: "exec", params: {} }, { ...ctx, toolName: "exec" }), undefined);
+  });
+});
+
+describe("the command", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api);
+    load();
+  });
+
+  const command = () => oc.commands[0];
+
+  it("answers the owner without a model call", async () => {
+    const out = await command().handler({ args: "", senderIsOwner: true, isAuthorizedSender: true, channel: "cli" });
+    assert.match(out.text, /Alexein for OpenClaw/);
+    const paused = await command().handler({ args: "pause", senderIsOwner: true, isAuthorizedSender: true, channel: "cli" });
+    assert.match(paused.text, /paus/i);
+  });
+
+  it("refuses anyone else, and says what it takes", async () => {
+    const out = await command().handler({ args: "status", senderIsOwner: false, isAuthorizedSender: true, channel: "telegram" });
+    assert.match(out.text, /Only this agent's owner/);
+    const odd = await command().handler({ args: "forget", senderIsOwner: true, isAuthorizedSender: true, channel: "cli" });
+    assert.match(odd.text, /\/alexein status/);
+  });
+});
+
+describe("signed out", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api, { key: false });
+    load();
+  });
+
+  it("gives the lines and says recall is off; nothing is read or sent", async () => {
+    const out = await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("s1"));
+    assert.ok(out.appendSystemContext.startsWith(LINES_START));
+    assert.match(out.appendSystemContext, /Automatic recall and saving are off/);
+    assert.equal(out.prependContext, undefined);
+    assert.deepEqual(api.requests, []);
+  });
+
+  it("offers the sign-in as the memory tools' one tool", async () => {
+    const child = spawn("node", [SCRIPT, "run", HOST, "mcp"], { env: world.env, stdio: ["pipe", "pipe", "ignore"] });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    const send = (m) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
+    send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
+    send({ id: 2, method: "tools/list", params: {} });
+    assert.ok(await until(() => out.includes('"id":2')));
+    child.kill();
+    const answers = out.trim().split("\n").map((line) => JSON.parse(line));
+    assert.match(answers[0].result.instructions, /not signed in for OpenClaw/);
+    assert.deepEqual(answers[1].result.tools.map((t) => t.name), ["alexein_sign_in"]);
+    assert.deepEqual(api.requests, []);
+  });
+});
+
+describe("pieces", () => {
+  it("names OpenClaw's tools as Claude Code's", () => {
+    assert.deepEqual(asClaudeTool("write", { path: "a.py" }), ["Write", { file_path: "a.py" }]);
+    assert.deepEqual(asClaudeTool("edit", { path: "a.py" }), ["Edit", { file_path: "a.py" }]);
+    assert.deepEqual(asClaudeTool("apply_patch", { input: "*** Begin Patch" }), ["apply_patch", { input: "*** Begin Patch" }]);
+    assert.deepEqual(asClaudeTool("exec", { command: "ls" }), ["Bash", { command: "ls" }]);
+    assert.deepEqual(asClaudeTool("alexein__memory_add", { items: [] }), ["alexein__memory_add", { items: [] }]);
+  });
+
+  it("reads what the script prints, and nothing else", () => {
+    assert.equal(contextOf('{"additionalContext":"x"}'), "x");
+    assert.equal(contextOf("not json"), "");
+    assert.equal(reasonOf('{"decision":"block","reason":"look"}'), "look");
+    assert.equal(reasonOf(""), "");
+  });
+
+  it("finds the last reply's text", () => {
+    assert.equal(lastReply([{ role: "assistant", content: "a" }, { role: "user", content: "b" }]), "a");
+    assert.equal(lastReply([{ role: "assistant", content: [{ type: "text", text: "x" }, { type: "tool_use" }] }]), "x");
+    assert.equal(lastReply(undefined), "");
+  });
+
+  it("carries the hooks script with an OpenClaw host", () => {
+    const script = fs.readFileSync(SCRIPT, "utf8");
+    assert.match(script, /host\("openclaw", "OpenClaw", \{ client: "openclaw", tools: true \}\)/);
+  });
+});

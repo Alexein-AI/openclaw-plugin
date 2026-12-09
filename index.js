@@ -1,0 +1,278 @@
+// Alexein for OpenClaw: the owner's own memory, in the memory slot.
+//
+// OpenClaw runs plugins in its Gateway and has no command hooks, so this plugin is the agent's side
+// of Alexein's hooks script (`scripts/alexein_hooks.mjs`, the same file the Claude Code, Cursor,
+// Copilot and Antigravity plugins carry). Each hook runs it as
+// `node alexein_hooks.mjs run openclaw <action>`, with Claude Code's fields on stdin, and reads
+// `{ additionalContext }` back:
+//
+//   before_prompt_build     a session's first turn starts it (session-start: how Alexein is used,
+//                           and the owner's profile, into the system prompt); every turn's message
+//                           is looked up (prompt) and what it finds goes before the message
+//   after_tool_call         a file changed or a command run (tool, tool-failed)
+//   before_agent_finalize   the turn's reply is recorded (stop); a reply that asks what memory may
+//                           hold is sent back for one more pass
+//   agent_end               the same, for a harness that has no finalize step
+//   before_compaction,      what the session has not sent goes (flush)
+//   session_end, gateway_stop
+//
+// The memory tools are the script's own MCP server, on the same sign-in, declared in
+// openclaw.plugin.json with the memory skill.
+//
+// The owner's memory is theirs alone. Only turns OpenClaw marks as the owner's own
+// (`memoryAudience.kind === "owner-private"`: the owner's direct chats, the CLI, the dashboard)
+// are looked up or saved, and the memory tools are refused in any other session: a group, a
+// channel, or a chat with someone else never reads or writes it. Every hook fails quietly: a turn
+// never waits on Alexein longer than the script's own budgets, and never stops on it.
+
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+export const HOST = "openclaw";
+/** The memory tools' server, as openclaw.plugin.json names it: its tools are `alexein__<tool>`. */
+export const SERVER = "alexein";
+export const SCRIPT = fileURLToPath(new URL("./scripts/alexein_hooks.mjs", import.meta.url));
+
+/** Seconds each action may take before it is given up: the script's own budgets, and some room;
+ *  all under OpenClaw's own hook budgets (15 seconds for prompt and finalize hooks). */
+const BUDGET = { "session-start": 10, prompt: 10, stop: 10, tool: 5, "tool-failed": 5, flush: 4 };
+const COMMAND_BUDGET = 15;
+
+/** OpenClaw's tools by Claude Code's names, which the script reads. */
+export function asClaudeTool(name, params) {
+  const given = params && typeof params === "object" ? params : {};
+  switch (String(name)) {
+    case "write":
+      return ["Write", { file_path: given.path ?? given.file_path }];
+    case "edit":
+      return ["Edit", { file_path: given.path ?? given.file_path }];
+    case "apply_patch":
+      return ["apply_patch", { input: given.input ?? given.patch ?? "" }];
+    case "exec":
+    case "bash":
+      return ["Bash", { command: given.command ?? given.cmd }];
+    default:
+      return [String(name), given];
+  }
+}
+
+/**
+ * One action of the script, `payload` as its JSON input; what it printed ("" on any failure). The
+ * script is run with `node` from PATH (Node.js 20 or later), as every Alexein plugin runs it.
+ */
+export function run(action, payload = {}, { env = process.env, node = "node", budget } = {}) {
+  return new Promise((done) => {
+    let out = "";
+    let child;
+    try {
+      child = spawn(node, [SCRIPT, "run", HOST, action], {
+        env,
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      });
+    } catch {
+      done("");
+      return;
+    }
+    const timer = setTimeout(() => child.kill(), (budget ?? BUDGET[action] ?? 10) * 1000);
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.on("error", () => {
+      clearTimeout(timer);
+      done("");
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      done(out.trim());
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
+/** What an action handed back for the model; "" for nothing. */
+export function contextOf(out) {
+  try {
+    const parsed = JSON.parse(out);
+    return typeof parsed?.additionalContext === "string" ? parsed.additionalContext : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The reason a turn's end sends the agent back once; "" lets it end. */
+export function reasonOf(out) {
+  try {
+    const parsed = JSON.parse(out);
+    return parsed?.decision === "block" && typeof parsed.reason === "string" ? parsed.reason : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The text of the last assistant message in a turn's messages, for a harness with no finalize. */
+export function lastReply(messages) {
+  for (const message of [...(Array.isArray(messages) ? messages : [])].reverse()) {
+    if (message?.role !== "assistant") continue;
+    const { content } = message;
+    if (typeof content === "string") return content;
+    if (Array.isArray(content))
+      return content
+        .filter((part) => part?.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("\n");
+    return "";
+  }
+  return "";
+}
+
+const isOwner = (ctx) => ctx?.memoryAudience?.kind === "owner-private";
+/** A subagent's turns are the agent's own messages, not the owner's. */
+const isSubagent = (ctx) => /:subagent:/.test(String(ctx?.sessionKey ?? ""));
+/** Scheduled and heartbeat turns are not the owner talking. */
+const isUserTurn = (ctx) => !ctx?.trigger || ctx.trigger === "user";
+
+const SUBCOMMANDS = { status: "status", pause: "pause", resume: "resume", "sign-in": "sign-in", signin: "sign-in" };
+
+export function plugin({ env = process.env, node = "node" } = {}) {
+  return {
+    id: "alexein",
+    name: "Alexein AI",
+    description: "Your personal memory, shared across OpenClaw and your other AI tools.",
+    configSchema: {
+      safeParse: (value) =>
+        value === undefined || (value && typeof value === "object" && !Array.isArray(value))
+          ? { success: true, data: value ?? {} }
+          : { success: false, error: { issues: [{ path: [], message: "expected an object" }] } },
+      jsonSchema: { type: "object", additionalProperties: false, properties: {} },
+    },
+    register(api) {
+      const runs = (action, payload, budget) => run(action, payload, { env, node, budget });
+      /** What each session holds between its hooks, by session id. */
+      const sessions = new Map();
+      /** The session keys and ids whose turns are the owner's own. */
+      const owned = new Set();
+      const idOf = (ctx, event) => String(event?.sessionId ?? ctx?.sessionId ?? ctx?.sessionKey ?? "");
+      const cwdOf = (ctx, event) => String(event?.cwd ?? ctx?.workspaceDir ?? process.cwd());
+      const ownedSession = (ctx) =>
+        [ctx?.sessionKey, ctx?.sessionId].some((id) => id !== undefined && owned.has(String(id)));
+
+      // The slot's owner. Memory here is the script's own: OpenClaw's memory search, Active Memory
+      // and its pre-compaction flush are not served by this plugin.
+      api.registerMemoryCapability?.({});
+      // A passive memory backend load honours only the memory capability. Registering the hooks
+      // starts nothing: the script runs only when a hook fires.
+      if (api.registrationMode === "memory-backend") return;
+
+      api.on("before_prompt_build", async (event, ctx) => {
+        if (!isOwner(ctx) || isSubagent(ctx) || !isUserTurn(ctx)) return;
+        const sid = idOf(ctx);
+        if (!sid) return;
+        for (const id of [ctx.sessionKey, ctx.sessionId]) if (id) owned.add(String(id));
+        const cwd = cwdOf(ctx);
+        let state = sessions.get(sid);
+        const jobs = [];
+        if (!state) {
+          state = { start: "", turnEnded: false, caught: false, cwd };
+          sessions.set(sid, state);
+          jobs.push(runs("session-start", { session_id: sid, cwd, source: "startup" }).then((out) => (state.start = contextOf(out))));
+        }
+        state.turnEnded = false;
+        state.caught = false;
+        state.cwd = cwd;
+        let recall = "";
+        const said = String(event?.currentUserMessage ?? event?.prompt ?? "");
+        jobs.push(runs("prompt", { session_id: sid, cwd, prompt: said }).then((out) => (recall = contextOf(out))));
+        await Promise.all(jobs);
+        const result = {};
+        if (state.start) result.appendSystemContext = state.start;
+        if (recall) result.prependContext = recall;
+        return result;
+      });
+
+      api.on("before_tool_call", (event, ctx) => {
+        // The memory tools answer only in the owner's own sessions.
+        const name = String(event?.toolName ?? ctx?.toolName ?? "");
+        if (!name.startsWith(`${SERVER}__`) || ownedSession(ctx)) return;
+        return {
+          block: true,
+          blockReason: "Alexein is the owner's own memory: it is not available in this conversation.",
+        };
+      });
+
+      api.on("after_tool_call", async (event, ctx) => {
+        const sid = idOf(ctx);
+        const state = sessions.get(sid);
+        if (!state) return;
+        const [tool_name, tool_input] = asClaudeTool(event?.toolName ?? ctx?.toolName, event?.params);
+        await runs(event?.error ? "tool-failed" : "tool", { session_id: sid, cwd: state.cwd, tool_name, tool_input });
+      });
+
+      const ended = async (sid, reply, again) => {
+        const state = sessions.get(sid);
+        if (!state || state.turnEnded) return "";
+        state.turnEnded = true;
+        const out = await runs("stop", {
+          session_id: sid,
+          cwd: state.cwd,
+          last_assistant_message: reply,
+          stop_hook_active: Boolean(again || state.caught),
+        });
+        const reason = reasonOf(out);
+        if (!reason || state.caught || again) return "";
+        // One more pass: the turn is not over, and its next end is recorded.
+        state.caught = true;
+        state.turnEnded = false;
+        return reason;
+      };
+
+      api.on("before_agent_finalize", async (event, ctx) => {
+        const sid = idOf(ctx, event);
+        if (!sessions.has(sid)) return;
+        const reason = await ended(sid, String(event?.lastAssistantMessage ?? ""), event?.stopHookActive);
+        if (!reason) return;
+        return { action: "revise", reason, retry: { instruction: reason, maxAttempts: 1 } };
+      });
+
+      api.on("agent_end", async (event, ctx) => {
+        // For a harness that does not run before_agent_finalize: the turn is recorded here.
+        const sid = idOf(ctx);
+        const state = sessions.get(sid);
+        if (!state || state.turnEnded) return;
+        state.caught = true; // too late to send the agent back
+        await ended(sid, lastReply(event?.messages), true);
+      });
+
+      const flush = async (sid) => {
+        const state = sessions.get(sid);
+        if (state) await runs("flush", { session_id: sid, cwd: state.cwd });
+      };
+      api.on("before_compaction", (_event, ctx) => flush(idOf(ctx)));
+      api.on("session_end", async (event, ctx) => {
+        const sid = idOf(ctx, event);
+        await flush(sid);
+        sessions.delete(sid);
+      });
+      api.on("gateway_stop", async () => {
+        await Promise.all([...sessions.keys()].map(flush));
+      });
+
+      api.registerCommand?.({
+        name: "alexein",
+        description: "Alexein memory: status, pause, resume, or sign-in.",
+        acceptsArgs: true,
+        requireAuth: true,
+        exposeSenderIsOwner: true,
+        handler: async (ctx) => {
+          if (ctx?.senderIsOwner !== true) return { text: "Only this agent's owner can manage its Alexein memory." };
+          const asked = String(ctx?.args ?? "").trim().toLowerCase() || "status";
+          const action = SUBCOMMANDS[asked];
+          if (!action) return { text: "Use /alexein status, /alexein pause, /alexein resume or /alexein sign-in." };
+          const said = await runs(action, {}, COMMAND_BUDGET);
+          return { text: said || "Alexein did not answer; try again in a moment." };
+        },
+      });
+    },
+  };
+}
+
+export default plugin();
