@@ -9,7 +9,8 @@
 //
 // The key, the API's address, and the check that the key is a personal one are the hooks
 // script's own (`Config`, `checkKey`), so the memory slot reaches exactly the memory the hooks
-// and the memory tools do. Only the owner's own turns and the Gateway's operators may read it.
+// and the memory tools do. Only the owner's own turns and the Gateway's admins (`operator.admin`)
+// may read it.
 
 import { createHash } from "node:crypto";
 
@@ -128,10 +129,11 @@ export function bounded(text, from, lines) {
   return end < all.length ? { ...shown, truncated: true, nextFrom: end + 1 } : shown;
 }
 
-/** One caller's lease on Alexein. */
-export function openReader({ env, agentId, context }) {
+/** One caller's lease on Alexein. `joined(sessionKey)`: whether another sender's message joined
+ *  the owner's turn running in that session. */
+export function openReader({ env, agentId, context, joined = () => false }) {
   const reading = async () => {
-    if (!mayRead(context, agentId)) throw new Error(NOT_YOURS);
+    if (!mayRead(context, agentId) || joined(context?.authority?.sessionKey)) throw new Error(NOT_YOURS);
     const cfg = await config(env);
     if (!cfg.online) throw new Error(`Alexein memory is unavailable: ${notOnline(cfg)}`);
     context.assertCurrent();
@@ -184,10 +186,10 @@ export function openReader({ env, agentId, context }) {
   };
 }
 
-export function providerRuntime(env) {
+export function providerRuntime(env, joined) {
   return {
     async open({ agentId, context }) {
-      return { provider: openReader({ env, agentId, context }) };
+      return { provider: openReader({ env, agentId, context, joined }) };
     },
   };
 }
