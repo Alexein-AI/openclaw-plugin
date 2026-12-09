@@ -22,9 +22,15 @@ conversations and past decisions, not only this chat.
 ## Only yours
 
 Your memory is for you alone, even when your agent talks to other people. The plugin acts only on turns OpenClaw
-marks as your own: your direct chats with the agent, the CLI and the dashboard. In a group, a channel, or a chat with
-anyone else, nothing is looked up or saved, and the memory tools refuse to run. Scheduled and heartbeat turns, and
-subagents' sessions, are not looked up or saved either.
+marks as your own: your direct chats with the agent, the CLI and the dashboard. It decides again on every turn: in a
+group, a channel, or a turn of anyone else's, nothing is looked up or saved, and the memory tools refuse to run, even
+in a session you share with them. Scheduled and heartbeat turns, and subagents' sessions, are not looked up or saved
+either.
+
+By default OpenClaw keeps every direct chat with an agent in one main session. If other people message your agent
+directly, give each their own session: set `session.dmScope` to `"per-channel-peer"`, as OpenClaw recommends when
+several people message one agent. In a shared session the agent still sees the history of your turns, and its
+replies to them, on theirs.
 
 ## Install
 
@@ -51,8 +57,10 @@ memory tools read-only (no `memory_add`), put `"tools_save": false` in `~/.confi
 `ALEXEIN_TOOLS_SAVE=false`).
 
 If you leave the sign-in, it opens again at most once a day, three times in all; after **Cancel** it never opens by
-itself again. A Gateway on a server with no display, over SSH or in CI never opens a browser: put a key in
-`~/.config/alexein/hooks.json` there instead (below). The key the sign-in makes is a personal key labelled
+itself again. A Gateway on a server with no display, over SSH or in CI never opens a browser: there `/alexein sign-in` gives you
+an address instead. Open it in a browser on any computer, sign in and select **Allow**; the page shows a code, which
+you send back with `/alexein code <the code>` within 10 minutes. A key in `~/.config/alexein/hooks.json` works there
+too (below). The key the sign-in makes is a personal key labelled
 **OpenClaw · your computer's name**, listed under **My memory › Personal keys**, and kept in
 `~/.alexein/hooks/openclaw/`, readable only by you. Instead, a key of your own can go in `api_key` in
 `~/.config/alexein/hooks.json` (a personal key from **My memory › Personal keys**, **Read and write**; or
@@ -91,12 +99,31 @@ asking. `ALEXEIN_SIGN_IN=0` keeps the sign-in from opening on its own. Set these
 - `/alexein pause`: nothing is recorded or sent, and nothing is recalled, until you resume. The memory tools still
   work.
 - `/alexein resume`: turns recall and saving back on.
-- `/alexein sign-in`: opens the browser sign-in now.
+- `/alexein sign-in`: opens the browser sign-in now, or, where no browser can open, gives the address to open
+  elsewhere. It answers only in a direct chat with your agent, the CLI or the dashboard; in a group it asks you to
+  send it there.
+- `/alexein code <the code>`: finishes that sign-in with the code the page showed.
+
+## OpenClaw's own memory features
+
+With the plugin in the memory slot, OpenClaw's own memory features read and save through Alexein, on your own
+turns, and for the Gateway's admins, with the `operator.admin` scope (its `memory.search`, `memory.get` and
+`memory.status`):
+
+- **`openclaw memory status`** shows whether the plugin is signed in, and the Gateway's `memory.search` (version 2),
+  `memory.get` and `memory.status` answer from your memory. Alexein ranks what it finds without scores, so a search
+  with a minimum score finds nothing and says why.
+- **Active Memory**, when you turn it on, looks things up with the memory tools before the agent replies. It needs the
+  memory tools listed directly to the agent: set `tools.toolSearch` to `false`.
+- **The memory flush before compaction** saves what you said that should last from the conversation to your memory,
+  as notes, with the plugin's own `alexein_flush_save` tool. It runs on your own turns, when recall and saving are on
+  and the memory tools may save, and saves nothing once you pause.
+
+`openclaw memory search` stays with the built-in memory: OpenClaw runs it only for `memory-core`. Ask your agent, or
+use the Gateway's `memory.search`, instead.
 
 ### What it does not do in OpenClaw
 
-- **OpenClaw's own memory features.** `openclaw memory search`, Active Memory and the memory flush before compaction
-  belong to the built-in memory; with this plugin in the slot, the agent uses Alexein's memory tools instead.
 - **Recall before a file's first edit** (`ALEXEIN_RECALL_BEFORE_EDIT=1` in the other plugins) has no effect: OpenClaw's
   tool hooks cannot add context to the model's input.
 
@@ -106,8 +133,9 @@ The hooks and the memory tools' server are the same script as the Claude Code pl
 ## Development
 
 `make test` runs the tests with Node.js alone: the hooks script runs for real against a stand-in for Alexein's API on
-`127.0.0.1`, and nothing beyond this computer is reached. `make check` also packs the package as npm would publish it,
-without publishing it.
+`127.0.0.1`, and nothing beyond this computer is reached. With OpenClaw installed beside the plugin
+(`npm install --no-save openclaw`), they also run `/alexein` through OpenClaw's own command handling. `make check` also
+packs the package as npm would publish it, without publishing it.
 
 ## Help
 
