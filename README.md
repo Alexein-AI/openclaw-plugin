@@ -22,9 +22,14 @@ conversations and past decisions, not only this chat.
 ## Only yours
 
 Your memory is for you alone, even when your agent talks to other people. The plugin acts only on turns OpenClaw
-marks as your own: your direct chats with the agent, the CLI and the dashboard. It decides again on every turn: in a
-group, a channel, or a turn of anyone else's, nothing is looked up or saved, and the memory tools refuse to run.
+marks as your own private chat: your direct chats with the agent and the dashboard. It decides again on every turn:
+in a group, a channel, or a turn of anyone else's, nothing is looked up or saved, and the memory tools refuse to run.
 Scheduled and heartbeat turns, and subagents' sessions, are not looked up or saved either.
+
+From the terminal, `openclaw agent --message ...` runs a turn in a session of its own unless you name one, and OpenClaw
+marks that session as your private chat only once it is one: so memory works there in a session you also use from a
+direct chat or the dashboard (`openclaw agent --session-key <that session> --message ...`, or the agent's main session
+once you have chatted in it), and not in a session only the terminal has used.
 
 While one of your turns runs, OpenClaw can add a message someone else sends to the same session to that turn
 (collaborative steering, on by default). From that message on, the turn is no longer yours alone: until it ends,
@@ -45,9 +50,15 @@ that lacks the `operator.admin` scope.
 openclaw plugins install npm:@alexein/openclaw
 ```
 
-That installs it, enables it, and switches `plugins.slots.memory` to `alexein`. OpenClaw asks you to approve what the
-plugin may do: it reads your own conversations, to look them up and save them. To go back to the built-in memory,
-set `plugins.slots.memory` to `memory-core`, or remove the plugin (`openclaw plugins uninstall alexein`).
+That installs it, enables it, and switches `plugins.slots.memory` to `alexein`. OpenClaw asks you to confirm the
+install from npm and to approve what the plugin may do: it reads your own conversations, to look them up and save
+them. Where nobody can answer (a script, or a session with no terminal), give both answers up front:
+
+```
+openclaw plugins install npm:@alexein/openclaw --force --accept-capabilities
+```
+
+To go back to the built-in memory, set `plugins.slots.memory` to `memory-core`, or remove the plugin (`openclaw plugins uninstall alexein`).
 
 If you added Alexein's server yourself before (`openclaw mcp set alexein ...`), your entry under `mcp.servers.alexein`
 replaces the plugin's, and its memory tools keep their own sign-in. To use the plugin's, remove that entry.
@@ -55,23 +66,24 @@ replaces the plugin's, and its memory tools keep their own sign-in. To use the p
 ## Sign in
 
 The plugin signs in once, for the memory tools and the hooks together. Send `/alexein sign-in` in a direct chat with
-your agent, the CLI or the dashboard: it answers with an address. Open it in a browser on any computer, sign in (or
+your agent or the dashboard (or, from the terminal, `openclaw agent --message "/alexein sign-in"`): it answers with an
+address. Open it in a browser on any computer, sign in (or
 create a free account at [memory.alexein.ai](https://memory.alexein.ai)) and select **Allow**. The page shows a code,
 which you send back with `/alexein code <the code>` within 10 minutes of selecting **Allow**, and at most 30 minutes
-after you asked for the address. Recall and saving start with your next message. Until then the `alexein` server
-offers one tool, `alexein_sign_in`, which gives the agent the same address for you; once you are signed in, the memory
-tools appear by themselves. The same sign-in turns on recall and saving your sessions (below), as the sign-in page
+after you asked for the address. Recall, saving and the memory tools start with your next message, with no restart.
+Until then the memory tools are listed but answer that Alexein is not signed in, and that `/alexein sign-in` gives the
+address. The same sign-in turns on recall and saving your sessions (below), as the sign-in page
 says; `ALEXEIN_CAPTURE=false` keeps recall and saves no session. To keep the memory tools read-only (no `memory_add`),
 put `"tools_save": false` in `~/.config/alexein/hooks.json` (or set `ALEXEIN_TOOLS_SAVE=false`).
 
-The key the sign-in makes is a personal key labelled **OpenClaw · your computer's name**, listed under
-**My memory › Personal keys**, and kept in `~/.alexein/hooks/openclaw/`, readable only by you. Instead, a key of your
+OpenClaw always signs in with a code, so the key the sign-in makes is a personal key labelled
+**OpenClaw · signed in with a code**, listed under **My memory › Personal keys**, and kept in `~/.alexein/hooks/openclaw/`, readable only by you. Instead, a key of your
 own can go in `api_key` in `~/.config/alexein/hooks.json` (a personal key from **My memory › Personal keys**, **Read
 and write**; or `ALEXEIN_API_KEY` in the Gateway's environment). It is used only once Alexein says it is a personal key: a project's
 key (the one your own app uses) would save your sessions to an app user of that project.
 
 Everything saved can be seen, downloaded and erased in the Alexein app, under **My memory**. To disconnect, remove the
-plugin, or revoke its key (**OpenClaw · your computer's name**) under **My memory › Personal keys**.
+plugin, or revoke its key (**OpenClaw · signed in with a code**) under **My memory › Personal keys**.
 
 ## Recall and saving sessions
 
@@ -95,16 +107,18 @@ Signed in, or with a key:
 `ALEXEIN_RECALL_EVERY_PROMPT=0` turns off the lookup of later messages and `ALEXEIN_ASK_CATCH=0` the check before
 asking. Set these in the Gateway's environment.
 
-`/alexein`, answered for you alone and without a model call:
+`/alexein`, answered for you alone and without a model call. From the terminal, send it with
+`openclaw agent --message "/alexein status"`: OpenClaw shows the plugin's answer as a message that could not be sent,
+since it never reaches the agent.
 
 - `/alexein status`: whether the plugin is signed in or a key is set, whether recall and saving are on or paused, and
   how many exchanges wait to be sent. It names the account it is signed in as only in a direct chat with your agent,
-  the CLI or the dashboard.
+  the agent's main session, or the dashboard.
 - `/alexein pause`: nothing is recorded or sent, and nothing is recalled, until you resume. The memory tools still
   work.
 - `/alexein resume`: turns recall and saving back on.
 - `/alexein sign-in`: gives the address to sign in at, in a browser on any computer. It answers only in a direct
-  chat with your agent, the CLI or the dashboard; in a group it asks you to send it there.
+  chat with your agent, the agent's main session, or the dashboard; in a group it asks you to send it there.
 - `/alexein code <the code>`: finishes that sign-in with the code the page showed, in a direct chat.
 
 ## OpenClaw's own memory features

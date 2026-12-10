@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import entry, { asClaudeTool, contextOf, HOST, lastReply, plugin, reasonOf, SCRIPT, SERVER } from "../index.js";
@@ -19,19 +20,24 @@ let api;
 let world;
 let oc;
 
+const realHome = process.env.HOME;
+
 function load(mode = "full") {
+  // The plugin reads the script's files in the Gateway's own process, from its home.
+  process.env.HOME = world.home;
   oc = fakeApi$(mode);
   plugin({ env: world.env }).register(oc.api);
 }
 
 afterEach(async () => {
+  process.env.HOME = realHome;
   if (api) await api.close();
   api = null;
   await world?.remove();
 });
 
 describe("what it declares", () => {
-  it("is a memory plugin, with the memory tools as the script's own server, and the skill", () => {
+  it("is a memory plugin, with the memory tools' server, and the skill", () => {
     const declared = read("openclaw.plugin.json");
     assert.equal(declared.id, "alexein");
     assert.equal(declared.kind, "memory");
@@ -40,7 +46,7 @@ describe("what it declares", () => {
     assert.deepEqual(declared.mcpServers[SERVER], {
       transport: "stdio",
       command: "node",
-      args: ["./scripts/alexein_hooks.mjs", "run", HOST, "mcp"],
+      args: ["./mcp.mjs"],
     });
     assert.deepEqual(declared.skills, ["./skills"]);
     const skill = fs.readFileSync(new URL("../skills/alexein-memory/SKILL.md", import.meta.url), "utf8");
@@ -73,6 +79,7 @@ describe("what it registers", () => {
       "after_tool_call",
       "agent_end",
       "before_agent_finalize",
+      "before_agent_run",
       "before_compaction",
       "before_message_write",
       "before_prompt_build",
@@ -223,8 +230,18 @@ describe("anyone else's conversation", () => {
     const out = oc.hooks.before_tool_call({ toolName: ctx.toolName, params: { query: "x" } }, ctx);
     assert.equal(out.block, true);
     assert.match(out.blockReason, /owner's own memory/);
+    assert.doesNotMatch(out.blockReason, /dashboard/);
     // Other tools are not this plugin's to refuse.
     assert.equal(oc.hooks.before_tool_call({ toolName: "exec", params: {} }, { ...ctx, toolName: "exec" }), undefined);
+  });
+
+  it("says where they work when OpenClaw did not mark the conversation at all, as with a CLI turn in a new session", async () => {
+    await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("n1", { audience: "none" }));
+    const ctx = { sessionId: "n1", sessionKey: "agent:main:n1", toolName: `${SERVER}__memory_search` };
+    const out = oc.hooks.before_tool_call({ toolName: ctx.toolName, params: { query: "x" } }, ctx);
+    assert.equal(out.block, true);
+    assert.match(out.blockReason, /direct chat with the agent, or the dashboard/);
+    assert.match(out.blockReason, /openclaw agent --session-key/);
   });
 });
 
@@ -392,6 +409,41 @@ describe("the command", () => {
   });
 });
 
+describe("the command where OpenClaw passes it to the agent (openclaw agent --message)", () => {
+  beforeEach(async () => {
+    api = await fakeApi();
+    world = scratch(api);
+    load();
+  });
+
+  const cli = (sessionKey = "agent:main:main") => ({ agentId: "main", sessionKey, sessionId: "c1", trigger: "user", memoryAudience: { kind: "owner-private", agentId: "main" } });
+
+  it("answers the owner without a model call, and looks nothing up for it", async () => {
+    const said = "/alexein status";
+    assert.equal(await oc.hooks.before_prompt_build({ prompt: said, currentUserMessage: said, messages: [] }, cli()), undefined);
+    const out = await oc.hooks.before_agent_run({ prompt: said, messages: [], senderIsOwner: true }, cli());
+    assert.equal(out.outcome, "block");
+    assert.match(out.message, /Alexein for OpenClaw/);
+    assert.ok(!api.routes().includes("POST /v2/memory/search"));
+    const paused = await oc.hooks.before_agent_run({ prompt: "/alexein pause", messages: [], senderIsOwner: true }, cli());
+    assert.match(paused.message, /paus/i);
+    assert.ok(fs.existsSync(path.join(world.data, "paused")));
+  });
+
+  it("leaves anyone else's, and any other message, to the agent", async () => {
+    assert.equal(await oc.hooks.before_agent_run({ prompt: "/alexein pause", messages: [], senderIsOwner: false }, cli()), undefined);
+    assert.equal(await oc.hooks.before_agent_run({ prompt: "/alexein pause", messages: [] }, cli()), undefined);
+    assert.equal(await oc.hooks.before_agent_run({ prompt: QUESTION, messages: [], senderIsOwner: true }, cli()), undefined);
+    assert.equal(await oc.hooks.before_agent_run({ prompt: "/alexeinx", messages: [], senderIsOwner: true }, cli()), undefined);
+    assert.ok(!fs.existsSync(path.join(world.data, "paused")));
+  });
+
+  it("keeps the sign-in's address to the owner's private chats there too", async () => {
+    const out = await oc.hooks.before_agent_run({ prompt: "/alexein sign-in", messages: [], senderIsOwner: true }, cli("agent:main:cli-1"));
+    assert.match(out.message, /direct chat/);
+  });
+});
+
 describe("the sign-in code", () => {
   beforeEach(async () => {
     api = await fakeApi();
@@ -488,19 +540,80 @@ describe("signed out", () => {
     assert.deepEqual(api.requests, []);
   });
 
-  it("offers the sign-in as the memory tools' one tool", async () => {
-    const child = spawn("node", [SCRIPT, "run", HOST, "mcp"], { env: world.env });
-    let out = "";
-    child.stdout.on("data", (chunk) => (out += chunk));
-    const send = (m) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
-    send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
-    send({ id: 2, method: "tools/list", params: {} });
-    assert.ok(await until(() => out.includes('"id":2')));
-    child.kill();
-    const answers = out.trim().split("\n").map((line) => JSON.parse(line));
-    assert.match(answers[0].result.instructions, /not signed in for OpenClaw/);
-    assert.deepEqual(answers[1].result.tools.map((t) => t.name), ["alexein_sign_in"]);
+  it("says recall is off until the sign-in, and from the next turn on gives the profile instead", async () => {
+    const before = await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("s1"));
+    assert.match(before.appendSystemContext, /Automatic recall and saving are off/);
+    // As `/alexein code` leaves it: the key the sign-in made, kept for this API.
+    fs.mkdirSync(world.data, { recursive: true });
+    fs.writeFileSync(path.join(world.data, "signed-in.json"), JSON.stringify({ key: KEY, api_url: api.url, at: "2026-12-10T00:00:00Z" }));
+    const after = await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("s1"));
+    assert.doesNotMatch(after.appendSystemContext, /Automatic recall and saving are off/);
+    assert.ok(after.appendSystemContext.includes(PROFILE.text.split("\n")[1]));
+    assert.match(after.prependContext, /Prefers tabs over spaces/);
+  });
+});
+
+/** The memory tools' server as openclaw.plugin.json declares it, run as OpenClaw runs it: the
+ *  answers to `messages`, in order. */
+async function served(env, messages) {
+  const declared = read("openclaw.plugin.json").mcpServers[SERVER];
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const child = spawn(declared.command, declared.args, { env, cwd: root });
+  let out = "";
+  child.stdout.on("data", (chunk) => (out += chunk));
+  const send = (m) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
+  send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
+  messages.forEach((m, n) => send({ id: n + 2, ...m }));
+  const last = `"id":${messages.length + 1}`;
+  const answered = await until(() => out.includes(last));
+  child.kill();
+  assert.ok(answered, out);
+  return out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter((m) => m.id !== undefined)
+    .sort((a, b) => a.id - b.id);
+}
+
+const MEMORY_TOOLS = ["memory_search", "memory_latest", "memory_open", "memory_pending", "memory_summary", "memory_subject", "memory_how_they_work", "memory_add", "memory_feedback"];
+
+describe("the memory tools' server", () => {
+  it("lists the memory tools signed out too, each saying how to sign in, so OpenClaw's list is right once signed in", async () => {
+    api = await fakeApi();
+    world = scratch(api, { key: false });
+    const [init, list, call] = await served(world.env, [
+      { method: "tools/list", params: {} },
+      { method: "tools/call", params: { name: "memory_search", arguments: { query: "billing" } } },
+    ]);
+    assert.doesNotMatch(init.result.instructions, /not signed in/);
+    assert.match(init.result.instructions, /memory_search/);
+    assert.deepEqual(list.result.tools.map((t) => t.name), MEMORY_TOOLS);
+    for (const tool of list.result.tools) assert.equal(tool.inputSchema.type, "object", tool.name);
+    assert.equal(call.result.isError, true);
+    assert.match(call.result.content[0].text, /not signed in for OpenClaw\. \/alexein sign-in gives the address/);
     assert.deepEqual(api.requests, []);
+  });
+
+  it("leaves the tools that save out of that list where the memory tools may not save", async () => {
+    api = await fakeApi();
+    world = scratch(api, { key: false });
+    const [, list] = await served({ ...world.env, ALEXEIN_TOOLS_SAVE: "false" }, [{ method: "tools/list", params: {} }]);
+    assert.deepEqual(list.result.tools.map((t) => t.name), MEMORY_TOOLS.filter((n) => !["memory_add", "memory_feedback"].includes(n)));
+  });
+
+  it("passes Alexein's own answers on once signed in", async () => {
+    const tools = MEMORY_TOOLS.map((name) => ({ name, inputSchema: { type: "object", properties: {} } }));
+    api = await fakeApi({
+      "POST /v1/mcp": [
+        [200, { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, instructions: "FROM-ALEXEIN" } }],
+        [200, { jsonrpc: "2.0", id: 2, result: { tools } }],
+      ],
+    });
+    world = scratch(api);
+    const [init, list] = await served(world.env, [{ method: "tools/list", params: {} }]);
+    assert.equal(init.result.instructions, "FROM-ALEXEIN");
+    assert.deepEqual(list.result.tools, tools);
   });
 });
 

@@ -17,9 +17,12 @@
 //   agent_end               the same, for a harness that has no finalize step
 //   before_compaction,      what the session has not sent goes (flush)
 //   session_end, gateway_stop
+//   before_agent_run        the owner's `/alexein ...` where OpenClaw passes it to the agent as a
+//                           message (`openclaw agent --message`) is answered with no model call
 //
-// The memory tools are the script's own MCP server, on the same sign-in, declared in
-// openclaw.plugin.json with the memory skill. OpenClaw's own memory features (its memory search and
+// The memory tools are the script's own MCP server, on the same sign-in, through mcp.mjs (which
+// keeps their list the same signed in or out), declared in openclaw.plugin.json with the memory
+// skill. OpenClaw's own memory features (its memory search and
 // status, Active Memory, the flush before compaction) read and save through memory.js.
 //
 // The owner's memory is theirs alone. OpenClaw decides whose each turn is, and a session the owner
@@ -34,6 +37,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { FLUSH_TOOL, flushPlan, flushTool, providerRuntime, RECALL_TOOLS } from "./memory.js";
+import { Config } from "./scripts/alexein_hooks.mjs";
 
 export const HOST = "openclaw";
 /** The memory tools' server, as openclaw.plugin.json names it: its tools are `alexein__<tool>`. */
@@ -178,6 +182,18 @@ export function withoutAccount(status) {
   return status.replace(/^(- API key: )signed in as .+?(?: on (\d{4}-\d{2}-\d{2}))?$/m, (_, line, at) => `${line}signed in${at ? ` (${at})` : ""}`);
 }
 
+/** What follows `/alexein` in a message that is that command; null for any other message. */
+export function commandArgs(message) {
+  const found = /^\/alexein(?:\s+([\s\S]*))?$/i.exec(String(message ?? "").trim());
+  return found ? (found[1] ?? "") : null;
+}
+
+const NOT_HERE = "Alexein is the owner's own memory: it is not available in this conversation.";
+const UNPLACED =
+  "Alexein is the owner's own memory, and OpenClaw has not marked this conversation as the owner's private" +
+  " chat, so it is not available here. It works in a direct chat with the agent, or the dashboard; from the" +
+  " terminal, openclaw agent --session-key <a session used from one of those> --message ... works there too.";
+
 const SUBCOMMANDS = { status: "status", pause: "pause", resume: "resume", "sign-in": "sign-in", signin: "sign-in" };
 
 export function plugin({ env = process.env, node = "node" } = {}) {
@@ -194,6 +210,16 @@ export function plugin({ env = process.env, node = "node" } = {}) {
     },
     register(api) {
       const runs = (action, payload, budget) => run(action, payload, { env, node, budget });
+      /** How memory stands for the hooks, as the files the script keeps say: signed in, a key being
+       *  checked, or neither. */
+      const standing = () => {
+        try {
+          const cfg = new Config({ env, host: HOST });
+          return cfg.online ? "online" : cfg.checking ? "checking" : "off";
+        } catch {
+          return "off";
+        }
+      };
       /** What each session holds between its hooks, by session id. */
       const sessions = new Map();
       /** The session keys and ids whose current turn is the owner's own. */
@@ -202,6 +228,8 @@ export function plugin({ env = process.env, node = "node" } = {}) {
        *  sender's message joined. */
       const turns = new Map();
       const joined = new Map();
+      /** The session keys whose current turn OpenClaw placed in no conversation (ownTurn). */
+      const unplaced = new Set();
       const idOf = (ctx, event) => String(event?.sessionId ?? ctx?.sessionId ?? ctx?.sessionKey ?? "");
       const cwdOf = (ctx, event) => String(event?.cwd ?? ctx?.workspaceDir ?? process.cwd());
       /** Whether the turn a hook runs in is the owner's own, as its session's last prompt build said. */
@@ -233,6 +261,9 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         const run = ctx?.runId;
         const mine = isOwner(ctx) && !isSubagent(ctx) && isUserTurn(ctx) && !(run && joined.get(key) === run);
         for (const id of [ctx?.sessionKey, ctx?.sessionId]) if (id) owned[mine ? "add" : "delete"](String(id));
+        // A turn OpenClaw gave no memory audience at all: not a group's, but not a chat it knows as
+        // the owner's either, such as `openclaw agent` in a session no chat has used.
+        unplaced[ctx?.memoryAudience === undefined && !isSubagent(ctx) && isUserTurn(ctx) ? "add" : "delete"](key);
         if (mine) {
           turns.set(key, { run, sid: ctx?.sessionId });
           joined.delete(key);
@@ -246,20 +277,30 @@ export function plugin({ env = process.env, node = "node" } = {}) {
       api.on("before_prompt_build", async (event, ctx) => {
         if (!ownTurn(ctx)) return;
         const sid = idOf(ctx);
-        if (!sid) return;
+        const said = String(event?.currentUserMessage ?? event?.prompt ?? "");
+        // A `/alexein` command passed to the agent is answered before the model (before_agent_run).
+        if (!sid || commandArgs(said) !== null) return;
         const cwd = cwdOf(ctx);
         let state = sessions.get(sid);
         const jobs = [];
         if (!state) {
-          state = { start: "", turnEnded: false, caught: false, cwd };
+          state = { start: "", standing: "", turnEnded: false, caught: false, cwd };
           sessions.set(sid, state);
-          jobs.push(runs("session-start", { session_id: sid, cwd, source: "startup" }).then((out) => (state.start = contextOf(out))));
+        }
+        // The session's note on how memory stands, again once that changed: a sign-in in the
+        // session, say, turns its "recall is off" into the profile from the next turn on.
+        if (!state.standing || state.standing !== standing()) {
+          jobs.push(
+            runs("session-start", { session_id: sid, cwd, source: "startup" }).then((out) => {
+              state.start = contextOf(out);
+              state.standing = standing();
+            }),
+          );
         }
         state.turnEnded = false;
         state.caught = false;
         state.cwd = cwd;
         let recall = "";
-        const said = String(event?.currentUserMessage ?? event?.prompt ?? "");
         jobs.push(runs("prompt", { session_id: sid, cwd, prompt: said }).then((out) => (recall = contextOf(out))));
         await Promise.all(jobs);
         const result = {};
@@ -287,7 +328,7 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         if (!name.startsWith(`${SERVER}__`) || toolsAllowed(ctx)) return;
         return {
           block: true,
-          blockReason: "Alexein is the owner's own memory: it is not available in this conversation.",
+          blockReason: unplaced.has(String(ctx?.sessionKey ?? "")) ? UNPLACED : NOT_HERE,
         };
       });
 
@@ -347,6 +388,29 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         await Promise.all([...sessions.keys()].map(flush));
       });
 
+      /** `/alexein <args>` from the owner: the answer's text. `ctx` says where it was sent. */
+      const command = async (args, ctx) => {
+        const [word, ...rest] = String(args ?? "").trim().split(/\s+/);
+        const asked = word.toLowerCase() || "status";
+        // The code the sign-in page shows where no browser can open here, as it was typed.
+        if (asked === "code") {
+          const code = rest.join("");
+          if (!code) return "Give the code the sign-in page showed: /alexein code <the code>.";
+          if (!privateChat(ctx)) return "Send /alexein code in a direct chat with your agent: its answer names your account.";
+          const said = await runs("sign-in-code", { code }, CODE_BUDGET);
+          return said || "Alexein did not answer; try again in a moment.";
+        }
+        const action = SUBCOMMANDS[asked];
+        if (!action) return "Use /alexein status, /alexein pause, /alexein resume, /alexein sign-in or /alexein code.";
+        // The sign-in's address is for the owner's eyes only.
+        if (action === "sign-in" && !privateChat(ctx))
+          return "Send /alexein sign-in in a direct chat with your agent: its answer is for you alone.";
+        const said = await runs(action, {}, COMMAND_BUDGET);
+        if (!said) return "Alexein did not answer; try again in a moment.";
+        // So is the account it is signed in as: a status elsewhere leaves it out.
+        return action === "status" && !privateChat(ctx) ? withoutAccount(said) : said;
+      };
+
       api.registerCommand?.({
         name: "alexein",
         description: "Alexein memory: status, pause, resume, sign-in, or code (the sign-in page's code).",
@@ -357,28 +421,18 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         requiredScopes: ["operator.admin"],
         handler: async (ctx) => {
           if (ctx?.senderIsOwner !== true) return { text: "Only this agent's owner can manage its Alexein memory." };
-          const [word, ...rest] = String(ctx?.args ?? "").trim().split(/\s+/);
-          const asked = word.toLowerCase() || "status";
-          // The code the sign-in page shows where no browser can open here, as it was typed.
-          if (asked === "code") {
-            const code = rest.join("");
-            if (!code) return { text: "Give the code the sign-in page showed: /alexein code <the code>." };
-            if (!privateChat(ctx))
-              return { text: "Send /alexein code in a direct chat with your agent: its answer names your account." };
-            const said = await runs("sign-in-code", { code }, CODE_BUDGET);
-            return { text: said || "Alexein did not answer; try again in a moment." };
-          }
-          const action = SUBCOMMANDS[asked];
-          if (!action)
-            return { text: "Use /alexein status, /alexein pause, /alexein resume, /alexein sign-in or /alexein code." };
-          // The sign-in's address is for the owner's eyes only.
-          if (action === "sign-in" && !privateChat(ctx))
-            return { text: "Send /alexein sign-in in a direct chat with your agent: its answer is for you alone." };
-          const said = await runs(action, {}, COMMAND_BUDGET);
-          if (!said) return { text: "Alexein did not answer; try again in a moment." };
-          // So is the account it is signed in as: a status elsewhere leaves it out.
-          return { text: action === "status" && !privateChat(ctx) ? withoutAccount(said) : said };
+          return { text: await command(ctx?.args, ctx) };
         },
+      });
+
+      // A turn OpenClaw runs without its command handling, `openclaw agent --message` above all,
+      // passes `/alexein ...` to the agent as a message. The owner's (OpenClaw's own sender bit)
+      // is answered here instead, with no model call; anyone else's goes on as any message does.
+      api.on("before_agent_run", async (event, ctx) => {
+        const args = commandArgs(event?.prompt);
+        if (args === null || event?.senderIsOwner !== true) return;
+        const text = await command(args, { ...ctx, config: ctx?.config ?? api.config });
+        return { outcome: "block", reason: "alexein command", message: `/alexein is answered by the Alexein plugin, not the agent:\n\n${text}` };
       });
     },
   };
