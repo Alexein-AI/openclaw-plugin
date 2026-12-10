@@ -56,8 +56,9 @@ them. Where nobody can answer (a script, or a session with no terminal), give bo
 
 ```
 openclaw plugins install npm:@alexein/openclaw --force --accept-capabilities
-``` To go back to the built-in memory,
-set `plugins.slots.memory` to `memory-core`, or remove the plugin (`openclaw plugins uninstall alexein`).
+```
+
+To go back to the built-in memory, set `plugins.slots.memory` to `memory-core`, or remove the plugin (`openclaw plugins uninstall alexein`).
 
 If you added Alexein's server yourself before (`openclaw mcp set alexein ...`), your entry under `mcp.servers.alexein`
 replaces the plugin's, and its memory tools keep their own sign-in. To use the plugin's, remove that entry.
@@ -75,14 +76,14 @@ address. The same sign-in turns on recall and saving your sessions (below), as t
 says; `ALEXEIN_CAPTURE=false` keeps recall and saves no session. To keep the memory tools read-only (no `memory_add`),
 put `"tools_save": false` in `~/.config/alexein/hooks.json` (or set `ALEXEIN_TOOLS_SAVE=false`).
 
-The key the sign-in makes is a personal key labelled **OpenClaw · your computer's name**, listed under
-**My memory › Personal keys**, and kept in `~/.alexein/hooks/openclaw/`, readable only by you. Instead, a key of your
+OpenClaw always signs in with a code, so the key the sign-in makes is a personal key labelled
+**OpenClaw · signed in with a code**, listed under **My memory › Personal keys**, and kept in `~/.alexein/hooks/openclaw/`, readable only by you. Instead, a key of your
 own can go in `api_key` in `~/.config/alexein/hooks.json` (a personal key from **My memory › Personal keys**, **Read
 and write**; or `ALEXEIN_API_KEY` in the Gateway's environment). It is used only once Alexein says it is a personal key: a project's
 key (the one your own app uses) would save your sessions to an app user of that project.
 
 Everything saved can be seen, downloaded and erased in the Alexein app, under **My memory**. To disconnect, remove the
-plugin, or revoke its key (**OpenClaw · your computer's name**) under **My memory › Personal keys**.
+plugin, or revoke its key (**OpenClaw · signed in with a code**) under **My memory › Personal keys**.
 
 ## Recall and saving sessions
 
