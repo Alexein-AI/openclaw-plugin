@@ -15,7 +15,7 @@
     "alexein": {
       "transport": "stdio",
       "command": "node",
-      "args": ["./scripts/alexein_hooks.mjs", "run", "openclaw", "mcp"]
+      "args": ["./mcp.mjs"]
     }
   },
   "skills": ["./skills"],

@@ -9,6 +9,8 @@
   "files": [
     "index.js",
     "memory.js",
+    "mcp.mjs",
+    "mcp-tools.json",
     "openclaw.plugin.json",
     "scripts/alexein_hooks.mjs",
     "skills/alexein-memory/SKILL.md",
