@@ -9,6 +9,8 @@
 //   before_prompt_build     a session's first turn starts it (session-start: how Alexein is used,
 //                           and the owner's profile, into the system prompt); every turn's message
 //                           is looked up (prompt) and what it finds goes before the message
+//   before_message_write    another sender's message joining the owner's running turn ends the
+//                           owner's hold on that turn
 //   after_tool_call         a file changed or a command run (tool, tool-failed)
 //   before_agent_finalize   the turn's reply is recorded (stop); a reply that asks what memory may
 //                           hold is sent back for one more pass
@@ -17,16 +19,21 @@
 //   session_end, gateway_stop
 //
 // The memory tools are the script's own MCP server, on the same sign-in, declared in
-// openclaw.plugin.json with the memory skill.
+// openclaw.plugin.json with the memory skill. OpenClaw's own memory features (its memory search and
+// status, Active Memory, the flush before compaction) read and save through memory.js.
 //
-// The owner's memory is theirs alone. Only turns OpenClaw marks as the owner's own
-// (`memoryAudience.kind === "owner-private"`: the owner's direct chats, the CLI, the dashboard)
-// are looked up or saved, and the memory tools are refused in any other session: a group, a
-// channel, or a chat with someone else never reads or writes it. Every hook fails quietly: a turn
-// never waits on Alexein longer than the script's own budgets, and never stops on it.
+// The owner's memory is theirs alone. OpenClaw decides whose each turn is, and a session the owner
+// shares with others can hold turns of both. Only a turn OpenClaw marks as the owner's own
+// (`memoryAudience.kind === "owner-private"`: the owner's direct chats, the CLI, the dashboard) is
+// looked up or saved, and the memory tools run only while the session's current turn is one: a
+// group, a channel, anyone else's turn, or an owner's turn another sender's message joined
+// (OpenClaw's collaborative steering) never reads or writes it. Every hook fails quietly: a
+// turn never waits on Alexein longer than the script's own budgets, and never stops on it.
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+import { FLUSH_TOOL, flushPlan, flushTool, providerRuntime, RECALL_TOOLS } from "./memory.js";
 
 export const HOST = "openclaw";
 /** The memory tools' server, as openclaw.plugin.json names it: its tools are `alexein__<tool>`. */
@@ -37,6 +44,8 @@ export const SCRIPT = fileURLToPath(new URL("./scripts/alexein_hooks.mjs", impor
  *  all under OpenClaw's own hook budgets (15 seconds for prompt and finalize hooks). */
 const BUDGET = { "session-start": 10, prompt: 10, stop: 10, tool: 5, "tool-failed": 5, flush: 4 };
 const COMMAND_BUDGET = 15;
+/** /alexein code: the script gives the code's exchange 30 seconds, so the key it makes is always kept. */
+const CODE_BUDGET = 40;
 
 /** OpenClaw's tools by Claude Code's names, which the script reads. */
 export function asClaudeTool(name, params) {
@@ -126,10 +135,48 @@ export function lastReply(messages) {
 }
 
 const isOwner = (ctx) => ctx?.memoryAudience?.kind === "owner-private";
+/** Whether OpenClaw says of the turn a hook runs in that it is not the owner's. */
+const notOwners = (ctx) => (ctx?.memoryAudience !== undefined && !isOwner(ctx)) || ctx?.requester?.senderIsOwner === false;
+/** Active Memory's recall runs in a session of its own under the turn's: `<turn's key>:active-memory:<id>`. */
+const RECALL_SESSION = /^(.+):active-memory:[^:]+$/;
+/** The session whose turn a key's reads are for: a recall session's are its turn's. */
+const turnOf = (key) => RECALL_SESSION.exec(String(key ?? ""))?.[1] ?? String(key ?? "");
 /** A subagent's turns are the agent's own messages, not the owner's. */
 const isSubagent = (ctx) => /:subagent:/.test(String(ctx?.sessionKey ?? ""));
 /** Scheduled and heartbeat turns are not the owner talking. */
 const isUserTurn = (ctx) => !ctx?.trigger || ctx.trigger === "user";
+
+const PEERS = { direct: "direct", dm: "direct", group: "group", channel: "group" };
+
+/** The conversation a session key names, as OpenClaw makes them: "direct" (`...:direct:<peer>`),
+ *  "group" (`...:group:<id>`, `...:channel:<id>`), "main" (`agent:<id>:<main key>`), or "". */
+function chatOf(sessionKey, mainKey = "main") {
+  const [agent, id, ...rest] = String(sessionKey ?? "").toLowerCase().replace(/:thread:.*$/, "").split(":");
+  if (agent !== "agent" || !id) return "";
+  if (rest.length === 1) return rest[0] === String(mainKey).toLowerCase() ? "main" : "";
+  const at = [0, 1, 2].find((n) => PEERS[rest[n]]);
+  return at !== undefined && rest[at + 1] ? PEERS[rest[at]] : "";
+}
+
+/** Whether a command's answer reaches the owner alone: a direct chat; the main session, unless
+ *  groups are routed into it (`groupScope: "main"`); or a Gateway client's own session, such as
+ *  the dashboard's. */
+export function privateChat(ctx) {
+  const settings = ctx?.config ?? {};
+  const kind = chatOf(ctx?.sessionKey, settings.session?.mainKey ?? "main");
+  if (kind === "direct") return true;
+  if (kind === "main")
+    return (
+      settings.session?.groupScope !== "main" &&
+      !(Array.isArray(settings.bindings) ? settings.bindings : []).some((bound) => bound?.session?.groupScope === "main")
+    );
+  return kind === "" && Array.isArray(ctx?.gatewayClientScopes);
+}
+
+/** A status with the account it is signed in as left out, for a chat others may read. */
+export function withoutAccount(status) {
+  return status.replace(/^(- API key: )signed in as .+?(?: on (\d{4}-\d{2}-\d{2}))?$/m, (_, line, at) => `${line}signed in${at ? ` (${at})` : ""}`);
+}
 
 const SUBCOMMANDS = { status: "status", pause: "pause", resume: "resume", "sign-in": "sign-in", signin: "sign-in" };
 
@@ -149,25 +196,57 @@ export function plugin({ env = process.env, node = "node" } = {}) {
       const runs = (action, payload, budget) => run(action, payload, { env, node, budget });
       /** What each session holds between its hooks, by session id. */
       const sessions = new Map();
-      /** The session keys and ids whose turns are the owner's own. */
+      /** The session keys and ids whose current turn is the owner's own. */
       const owned = new Set();
+      /** By session key: the owner's latest turn there ({ run, sid }), and the run of theirs another
+       *  sender's message joined. */
+      const turns = new Map();
+      const joined = new Map();
       const idOf = (ctx, event) => String(event?.sessionId ?? ctx?.sessionId ?? ctx?.sessionKey ?? "");
       const cwdOf = (ctx, event) => String(event?.cwd ?? ctx?.workspaceDir ?? process.cwd());
-      const ownedSession = (ctx) =>
-        [ctx?.sessionKey, ctx?.sessionId].some((id) => id !== undefined && owned.has(String(id)));
+      /** Whether the turn a hook runs in is the owner's own, as its session's last prompt build said. */
+      const ownersNow = (sid, ctx) => owned.has(sid) && !notOwners(ctx);
+      const toolsAllowed = (ctx) => {
+        if (ctx?.requester?.senderIsOwner === false) return false;
+        const key = String(ctx?.sessionKey ?? "");
+        const under = RECALL_SESSION.exec(key)?.[1];
+        if (under) return owned.has(under);
+        return isUserTurn(ctx) && [key, ctx?.sessionId].some((id) => id && owned.has(String(id)));
+      };
 
-      // The slot's owner. Memory here is the script's own: OpenClaw's memory search, Active Memory
-      // and its pre-compaction flush are not served by this plugin.
-      api.registerMemoryCapability?.({});
+      // The slot's owner: OpenClaw reads memory through Alexein, Active Memory recalls with the
+      // memory tools, and the turn before compaction saves through this plugin's flush tool.
+      api.registerMemoryCapability?.({
+        providerRuntime: providerRuntime(env, (key) => joined.has(turnOf(key))),
+        recallToolNames: RECALL_TOOLS,
+        providerFlushPlanResolver: () => flushPlan(env),
+      });
       // A passive memory backend load honours only the memory capability. Registering the hooks
       // starts nothing: the script runs only when a hook fires.
       if (api.registrationMode === "memory-backend") return;
 
+      api.registerTool?.((ctx) => flushTool(env, ctx), { name: FLUSH_TOOL });
+
+      // Decided again on every turn: a session the owner shares holds other people's turns too.
+      const ownTurn = (ctx) => {
+        const key = String(ctx?.sessionKey ?? "");
+        const run = ctx?.runId;
+        const mine = isOwner(ctx) && !isSubagent(ctx) && isUserTurn(ctx) && !(run && joined.get(key) === run);
+        for (const id of [ctx?.sessionKey, ctx?.sessionId]) if (id) owned[mine ? "add" : "delete"](String(id));
+        if (mine) {
+          turns.set(key, { run, sid: ctx?.sessionId });
+          joined.delete(key);
+        } else turns.delete(key);
+        return mine;
+      };
+      // Before any other plugin's prompt hook, so the memory tools answer Active Memory's recall
+      // in the turn's first prompt build, and refuse it in anyone else's.
+      api.on("before_prompt_build", (_event, ctx) => void ownTurn(ctx), { priority: 100 });
+
       api.on("before_prompt_build", async (event, ctx) => {
-        if (!isOwner(ctx) || isSubagent(ctx) || !isUserTurn(ctx)) return;
+        if (!ownTurn(ctx)) return;
         const sid = idOf(ctx);
         if (!sid) return;
-        for (const id of [ctx.sessionKey, ctx.sessionId]) if (id) owned.add(String(id));
         const cwd = cwdOf(ctx);
         let state = sessions.get(sid);
         const jobs = [];
@@ -189,10 +268,23 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         return result;
       });
 
+      // OpenClaw's collaborative steering adds a message sent while a turn runs to that turn, with
+      // no new prompt build. One not marked as the owner's makes the turn no longer theirs alone: to
+      // its end nothing is looked up or saved, and the memory tools refuse.
+      api.on("before_message_write", (event, ctx) => {
+        const key = String(event?.sessionKey ?? ctx?.sessionKey ?? "");
+        const turn = turns.get(key);
+        const message = event?.message;
+        if (!turn || message?.role !== "user" || message.__openclaw?.senderIsOwner === true) return;
+        turns.delete(key);
+        if (turn.run) joined.set(key, turn.run);
+        for (const id of [key, turn.sid]) if (id) owned.delete(String(id));
+      });
+
       api.on("before_tool_call", (event, ctx) => {
-        // The memory tools answer only in the owner's own sessions.
+        // The memory tools answer only in the owner's own turns.
         const name = String(event?.toolName ?? ctx?.toolName ?? "");
-        if (!name.startsWith(`${SERVER}__`) || ownedSession(ctx)) return;
+        if (!name.startsWith(`${SERVER}__`) || toolsAllowed(ctx)) return;
         return {
           block: true,
           blockReason: "Alexein is the owner's own memory: it is not available in this conversation.",
@@ -202,14 +294,14 @@ export function plugin({ env = process.env, node = "node" } = {}) {
       api.on("after_tool_call", async (event, ctx) => {
         const sid = idOf(ctx);
         const state = sessions.get(sid);
-        if (!state) return;
+        if (!state || !ownersNow(sid, ctx)) return;
         const [tool_name, tool_input] = asClaudeTool(event?.toolName ?? ctx?.toolName, event?.params);
         await runs(event?.error ? "tool-failed" : "tool", { session_id: sid, cwd: state.cwd, tool_name, tool_input });
       });
 
-      const ended = async (sid, reply, again) => {
+      const ended = async (sid, ctx, reply, again) => {
         const state = sessions.get(sid);
-        if (!state || state.turnEnded) return "";
+        if (!state || state.turnEnded || !ownersNow(sid, ctx)) return "";
         state.turnEnded = true;
         const out = await runs("stop", {
           session_id: sid,
@@ -226,9 +318,7 @@ export function plugin({ env = process.env, node = "node" } = {}) {
       };
 
       api.on("before_agent_finalize", async (event, ctx) => {
-        const sid = idOf(ctx, event);
-        if (!sessions.has(sid)) return;
-        const reason = await ended(sid, String(event?.lastAssistantMessage ?? ""), event?.stopHookActive);
+        const reason = await ended(idOf(ctx, event), ctx, String(event?.lastAssistantMessage ?? ""), event?.stopHookActive);
         if (!reason) return;
         return { action: "revise", reason, retry: { instruction: reason, maxAttempts: 1 } };
       });
@@ -237,9 +327,9 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         // For a harness that does not run before_agent_finalize: the turn is recorded here.
         const sid = idOf(ctx);
         const state = sessions.get(sid);
-        if (!state || state.turnEnded) return;
+        if (!state || state.turnEnded || !ownersNow(sid, ctx)) return;
         state.caught = true; // too late to send the agent back
-        await ended(sid, lastReply(event?.messages), true);
+        await ended(sid, ctx, lastReply(event?.messages), true);
       });
 
       const flush = async (sid) => {
@@ -251,6 +341,7 @@ export function plugin({ env = process.env, node = "node" } = {}) {
         const sid = idOf(ctx, event);
         await flush(sid);
         sessions.delete(sid);
+        for (const id of [sid, event?.sessionKey, ctx?.sessionKey, ctx?.sessionId]) if (id) owned.delete(String(id));
       });
       api.on("gateway_stop", async () => {
         await Promise.all([...sessions.keys()].map(flush));
@@ -258,17 +349,35 @@ export function plugin({ env = process.env, node = "node" } = {}) {
 
       api.registerCommand?.({
         name: "alexein",
-        description: "Alexein memory: status, pause, resume, or sign-in.",
+        description: "Alexein memory: status, pause, resume, sign-in, or code (the sign-in page's code).",
         acceptsArgs: true,
         requireAuth: true,
-        exposeSenderIsOwner: true,
+        // OpenClaw tells an outside plugin's command whether the sender is the owner only when it
+        // asks for an operator scope; on a chat surface the owner holds it, as a Gateway admin does.
+        requiredScopes: ["operator.admin"],
         handler: async (ctx) => {
           if (ctx?.senderIsOwner !== true) return { text: "Only this agent's owner can manage its Alexein memory." };
-          const asked = String(ctx?.args ?? "").trim().toLowerCase() || "status";
+          const [word, ...rest] = String(ctx?.args ?? "").trim().split(/\s+/);
+          const asked = word.toLowerCase() || "status";
+          // The code the sign-in page shows where no browser can open here, as it was typed.
+          if (asked === "code") {
+            const code = rest.join("");
+            if (!code) return { text: "Give the code the sign-in page showed: /alexein code <the code>." };
+            if (!privateChat(ctx))
+              return { text: "Send /alexein code in a direct chat with your agent: its answer names your account." };
+            const said = await runs("sign-in-code", { code }, CODE_BUDGET);
+            return { text: said || "Alexein did not answer; try again in a moment." };
+          }
           const action = SUBCOMMANDS[asked];
-          if (!action) return { text: "Use /alexein status, /alexein pause, /alexein resume or /alexein sign-in." };
+          if (!action)
+            return { text: "Use /alexein status, /alexein pause, /alexein resume, /alexein sign-in or /alexein code." };
+          // The sign-in's address is for the owner's eyes only.
+          if (action === "sign-in" && !privateChat(ctx))
+            return { text: "Send /alexein sign-in in a direct chat with your agent: its answer is for you alone." };
           const said = await runs(action, {}, COMMAND_BUDGET);
-          return { text: said || "Alexein did not answer; try again in a moment." };
+          if (!said) return { text: "Alexein did not answer; try again in a moment." };
+          // So is the account it is signed in as: a status elsewhere leaves it out.
+          return { text: action === "status" && !privateChat(ctx) ? withoutAccount(said) : said };
         },
       });
     },
