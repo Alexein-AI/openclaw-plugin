@@ -198,9 +198,10 @@ export function providerRuntime(env, joined) {
 // The turn before compaction
 
 const FLUSH_SAYS =
-  `Save to Alexein, with ${FLUSH_TOOL}, the durable facts from this conversation that should` +
-  " outlast it: what the person said about themselves, their work, and the people, projects and" +
-  " things around them - preferences, decisions, plans, dates, names and numbers. One fact per" +
+  `Save to Alexein, with ${FLUSH_TOOL}, almost everything from this conversation not saved yet:` +
+  " what the person said about themselves, their work, and the people, projects and things around" +
+  " them - facts, preferences, decisions, plans, dates, names, numbers, what they worked on and how" +
+  " it went, small details too; when unsure, save it. One fact per" +
   " item, in their words. Save only what the person said in their own messages, never what anyone" +
   " else in the conversation said. Never save secrets, passwords, keys or payment details, your own" +
   " suggestions as facts about them, or anything they asked you not to keep.";
