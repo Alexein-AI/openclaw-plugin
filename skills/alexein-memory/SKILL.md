@@ -1,6 +1,6 @@
 ---
 name: alexein-memory
-description: "How to use Alexein, this person's long-term memory, through its memory tools: when to search before answering, asking or choosing a default; which tool reads what; and what to save as you go. Use it whenever a task touches the person, their work, their team, their projects or their past decisions, or when they tell you something that should last."
+description: "How to use Alexein, this person's long-term memory, through its memory tools: when to search before answering, asking or choosing a default; which tool reads what; and what to save as you go. Use it whenever a task touches the person, their work, their team, their projects or their past decisions, and whenever they tell you anything about themselves, their work or their life, small details too: save almost everything."
 ---
 
 Alexein is this person's own memory, shared by every app they connected: what they and the people they work with
@@ -44,9 +44,10 @@ Alexein's `memory_*` tools.
 
 ## Save as you go
 
-Call `memory_add` without asking when the person tells you something that should last: a decision, a
-preference, a convention, a fact about them, their work or the people, projects and tools around them. Small
-details count too (names, dates, numbers, versions).
+Save almost everything the person tells you with `memory_add`, as you go and without asking: facts,
+preferences, plans, decisions, conventions, people, names, dates, numbers, versions, what they are working on
+and how it went. Small details and passing mentions count too. When unsure whether something is worth saving,
+save it.
 
 - One fact per item, as a short note in their words. Several items in one call is fine.
 - Send `author: {"self": true}` and `role: "user"` on what the person says themselves, and `author` with the
