@@ -15,7 +15,7 @@ import { Config, relay } from "./scripts/alexein_hooks.mjs";
 
 export const HOST = "openclaw";
 /** The tools that write: left out where the memory tools may not save, as the script leaves them. */
-const SAVES = new Set(["memory_add"]);
+const SAVES = new Set(["memory_add", "memory_suggest_procedure"]);
 const LISTED = JSON.parse(fs.readFileSync(new URL("./mcp-tools.json", import.meta.url), "utf8"));
 
 /** The memory tools as listed signed out, for this computer's choice of saving or not. */

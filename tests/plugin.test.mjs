@@ -576,7 +576,7 @@ async function served(env, messages) {
     .sort((a, b) => a.id - b.id);
 }
 
-const MEMORY_TOOLS = ["memory_search", "memory_procedures", "memory_latest", "memory_open", "memory_summary", "memory_subject", "memory_how_they_work", "memory_add"];
+const MEMORY_TOOLS = ["memory_search", "memory_procedures", "memory_latest", "memory_open", "memory_summary", "memory_subject", "memory_how_they_work", "memory_add", "memory_suggest_procedure"];
 
 describe("the memory tools' server", () => {
   it("lists the memory tools signed out too, each saying how to sign in, so OpenClaw's list is right once signed in", async () => {
@@ -599,7 +599,7 @@ describe("the memory tools' server", () => {
     api = await fakeApi();
     world = scratch(api, { key: false });
     const [, list] = await served({ ...world.env, ALEXEIN_TOOLS_SAVE: "false" }, [{ method: "tools/list", params: {} }]);
-    assert.deepEqual(list.result.tools.map((t) => t.name), MEMORY_TOOLS.filter((n) => n !== "memory_add"));
+    assert.deepEqual(list.result.tools.map((t) => t.name), MEMORY_TOOLS.filter((n) => n !== "memory_add" && n !== "memory_suggest_procedure"));
   });
 
   it("passes Alexein's own answers on once signed in", async () => {
