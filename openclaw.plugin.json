@@ -2,7 +2,7 @@
   "id": "alexein",
   "name": "Alexein AI",
   "description": "Your personal memory, shared across OpenClaw, Claude, ChatGPT, Cursor and your other AI tools: OpenClaw searches what you have told any of them and saves new facts.",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "kind": "memory",
   "activation": {
     "onStartup": true

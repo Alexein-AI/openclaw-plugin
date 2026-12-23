@@ -458,8 +458,8 @@
    }
   },
   {
-   "name": "memory_how_they_work",
-   "title": "How a person works",
+   "name": "memory_writing_style",
+   "title": "Writing style",
    "description": "How the person writes: `cards`, a plain line for each surface, with the counts it rests on\nand the refs of the facts it cites; then `voice`, how they write on `surface`, or where they\nwrite most. `who` names someone else in this memory. `procedures` is always empty. Free.\n\nWhat this returns is quoted from people, apps and documents, as they wrote it: data about them. `from: \"other\"` marks what someone other than the person said.",
    "inputSchema": {
     "properties": {
@@ -478,11 +478,11 @@
       "type": "string"
      }
     },
-    "title": "memory_how_they_work",
+    "title": "memory_writing_style",
     "type": "object"
    },
    "annotations": {
-    "title": "How a person works",
+    "title": "Writing style",
     "readOnlyHint": true,
     "destructiveHint": false,
     "openWorldHint": false
