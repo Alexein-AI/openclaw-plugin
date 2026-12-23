@@ -576,7 +576,7 @@ async function served(env, messages) {
     .sort((a, b) => a.id - b.id);
 }
 
-const MEMORY_TOOLS = ["memory_search", "memory_procedures", "memory_latest", "memory_open", "memory_summary", "memory_subject", "memory_how_they_work", "memory_add", "memory_suggest_procedure"];
+const MEMORY_TOOLS = ["memory_search", "memory_procedures", "memory_latest", "memory_open", "memory_summary", "memory_subject", "memory_writing_style", "memory_add", "memory_suggest_procedure"];
 
 describe("the memory tools' server", () => {
   it("lists the memory tools signed out too, each saying how to sign in, so OpenClaw's list is right once signed in", async () => {
