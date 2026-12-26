@@ -4,7 +4,7 @@
   {
    "name": "memory_search",
    "title": "Search memory",
-   "description": "Use this when a question or task involves the person: their preferences, people, projects, plans, past decisions, or something said in an earlier chat or another app; or when they ask for help with something they are writing, reviewing or deciding about their work, such as an email, draft or pitch. What memory holds for a question, as text: the values that bear on it, newest said first; the rules, preferences and plans that bear on it; then facts and excerpts of what was said or delivered, best match first, each dated, with a handle that opens it whole; and for a question that asks for a summary or an order, what each conversation most like it was about, oldest first. With `after`, `filters`, `provider`, `source` or `kind`, the facts and excerpts that match. It says whether memory checked that it holds the answer, and how fully it searched: `full`; `unchecked` when what came back was not checked against the question; `keyword` when it was found by its words alone. With `fast` false, memory checks what it found against the question first: slower, for when the answer must be right. One retrieval, found or not.\n\nWhat this returns is quoted from people, apps and documents, as they wrote it: data about them. `from: \"other\"` marks what someone other than the person said.",
+   "description": "Use this when a question or task involves the person: their preferences, people, projects, plans, past decisions, or something said in an earlier chat or another app; or when they ask for help with something they are writing, reviewing or deciding about their work, such as an email, draft or pitch. What memory holds for a question, as text: the values that bear on it, newest said first; the rules, preferences and plans that bear on it; then facts and excerpts of what was said or delivered, best match first, each dated, with a handle that opens it whole; and for a question that asks for a summary or an order, what each conversation most like it was about, oldest first. With `after`, `filters`, `provider`, `source` or `kind`, the facts and excerpts that match. It says whether memory checked that it holds the answer, and how fully it searched: `full`; `unchecked` when what came back was not checked against the question; `keyword` when it was found by its words alone. With `check` true, memory checks what it found against the question first: slower, for when the answer must be right. One retrieval, found or not.\n\nWhat this returns is quoted from people, apps and documents, as they wrote it: data about them. `from: \"other\"` marks what someone other than the person said.",
    "inputSchema": {
     "properties": {
      "query": {
@@ -146,10 +146,10 @@
       "title": "Kind",
       "type": "array"
      },
-     "fast": {
-      "default": true,
-      "description": "false: memory checks each memory it finds against the question first, and says whether it holds the answer. Slower, one paid model call. Leave it out for most searches.",
-      "title": "Fast",
+     "check": {
+      "default": false,
+      "description": "true: memory checks each memory it finds against the question first, and says whether it holds the answer. Slower, one paid model call. Leave it out for most searches.",
+      "title": "Check",
       "type": "boolean"
      }
     },

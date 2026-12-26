@@ -113,10 +113,10 @@ describe("search", () => {
     assert.ok(!api.routes().includes("POST /v2/memory/open"));
   });
 
-  it("asks for the quick search when told words alone will do, and never sends a secret", async () => {
+  it("asks for the quick search, the default, when told words alone will do, and never sends a secret", async () => {
     await (await reader(owner())).search({ query: "deploy with token=abcdef0123456789", lexicalOnly: true });
     const search = api.requests.find((r) => r.route === "POST /v2/memory/search");
-    assert.deepEqual(search.body, { query: "deploy with token=[secret]", fast: true });
+    assert.deepEqual(search.body, { query: "deploy with token=[secret]" });
   });
 
   it("finds nothing above a minimum score, since Alexein gives none, and asks for nothing", async () => {
