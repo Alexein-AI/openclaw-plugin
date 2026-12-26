@@ -146,8 +146,8 @@ export function openReader({ env, agentId, context, joined = () => false }) {
       const cfg = await reading();
       if ((request.minScore ?? 0) > 0)
         return { hits: [], warning: "Alexein ranks what it finds without scores; no hit meets a minimum score." };
+      // `lexicalOnly` asks for the quick search, which is Alexein's default: never checked unless asked.
       const body = { query: stripSecrets(String(request.query)).slice(0, QUERY_CHARS) };
-      if (request.lexicalOnly) body.fast = true;
       const [status, answer] = await post(cfg, "/v2/memory/search", body, context.signal);
       context.assertCurrent();
       if (status !== 200) throw failed("/v2/memory/search", status, answer);
