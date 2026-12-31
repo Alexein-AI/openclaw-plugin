@@ -1,8 +1,3 @@
-// The command through OpenClaw's own command handling, which decides what a plugin's handler is
-// told, and a message joining the owner's turn through OpenClaw's own message-write hook: run when
-// OpenClaw is installed beside the plugin (`npm install --no-save openclaw`), each skipped otherwise.
-// The hooks script runs for real against a stand-in API on 127.0.0.1.
-
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -31,7 +26,6 @@ afterEach(async () => {
   await world.remove();
 });
 
-/** `/alexein <args>` as OpenClaw runs it for a sender. */
 async function send(args, sender) {
   const oc = fakeApi$("full");
   plugin({ env: world.env }).register(oc.api);
@@ -80,7 +74,6 @@ describe("in OpenClaw", () => {
     const sessionKey = "agent:main:main";
     await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, { ...turn("s1", { sessionKey }), runId: "a" });
     const memoryTool = () => oc.hooks.before_tool_call({ toolName: "alexein__memory_search", params: {} }, { sessionId: "s1", sessionKey, trigger: "user", runId: "a" });
-    // A message as OpenClaw carries its sender over to the transcript.
     const write = (meta) => {
       const content = "which database do the billing invoices use?";
       const message = harness.restorePreparedUserTurnOperationalMetaForRuntime({

@@ -1,7 +1,3 @@
-// What the tests share: a stand-in for Alexein's API on 127.0.0.1 that keeps each request and
-// answers by route, and a scratch home for the hooks script's state. The script runs for real, as
-// OpenClaw runs it; nothing beyond this computer is reached, and no browser is ever opened.
-
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -19,10 +15,6 @@ export const SEARCH = {
 };
 export const PROFILE = { text: "How they asked to be helped:\n- Short answers, no preamble." };
 
-/**
- * The stand-in API. `answers` maps "METHOD /path" to a list of [status, body] given in turn (the
- * last one again once the list runs out); unknown routes answer 404. A personal key, by default.
- */
 export async function fakeApi(answers = {}) {
   const routes = {
     "GET /v1/me": [[200, { kind: "key", org: "o", project: "_abcdefghij" }]],
@@ -57,8 +49,6 @@ export async function fakeApi(answers = {}) {
   return api;
 }
 
-/** A scratch home, and the environment the script runs in: the key in ALEXEIN_API_KEY unless
- *  `key` is false, the stand-in's address, and never a browser sign-in. */
 export function scratch(api, { key = true } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "alexein-openclaw-"));
   const env = {
@@ -76,7 +66,6 @@ export function scratch(api, { key = true } = {}) {
     env,
     data,
     state: (sid) => JSON.parse(fs.readFileSync(path.join(data, "sessions", `${sid}.json`), "utf8")),
-    // Once the detached sender, which can still be finishing as a test ends, has let go.
     remove: async () => {
       await until(() => !fs.existsSync(path.join(data, "send.lock")), 3000);
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
@@ -84,7 +73,6 @@ export function scratch(api, { key = true } = {}) {
   };
 }
 
-/** Waits until `check()` is true, for at most `ms`. */
 export async function until(check, ms = 8000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -94,9 +82,6 @@ export async function until(check, ms = 8000) {
   return false;
 }
 
-/** OpenClaw's plugin API as far as this plugin uses it: each hook's handlers run in turn, highest
- *  priority first, as OpenClaw runs them, the last answer kept; and the command, tools and memory
- *  capability it registers. */
 export function fakeApi$(registrationMode = "full") {
   const hooks = {};
   const handlers = {};
@@ -125,7 +110,6 @@ export function fakeApi$(registrationMode = "full") {
   return { api, hooks, commands, tools, capabilities };
 }
 
-/** The agent context of a turn: the owner's own direct chat unless `audience` says otherwise. */
 export function turn(sessionId, { audience = "owner-private", sessionKey = `agent:main:${sessionId}`, trigger = "user" } = {}) {
   const memoryAudience =
     audience === "owner-private"

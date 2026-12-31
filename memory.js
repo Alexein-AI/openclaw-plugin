@@ -1,29 +1,13 @@
-// Alexein behind OpenClaw's own memory features, while this plugin holds the memory slot:
-//
-//   providerRuntime   what OpenClaw reads memory through (the Gateway's memory.search, memory.get
-//                     and memory.status, `openclaw memory status`, Active Memory): a search, a
-//                     memory opened by its ref, and whether the plugin is signed in
-//   recallToolNames   the memory tools Active Memory's recall may call
-//   flush             the turn before compaction saves what is worth keeping to Alexein, through
-//                     a tool of this plugin's own that exists only in that turn
-//
-// The key, the API's address, and the check that the key is a personal one are the hooks
-// script's own (`Config`, `checkKey`), so the memory slot reaches exactly the memory the hooks
-// and the memory tools do. Only the owner's own turns and the Gateway's admins (`operator.admin`)
-// may read it.
-
 import { createHash } from "node:crypto";
 
 import { checkKey, Config, io, stripSecrets, VERSION } from "./scripts/alexein_hooks.mjs";
 
 export const PROVIDER = "alexein";
-/** The memory tools Active Memory's recall uses: the `alexein` server's, as OpenClaw names them. */
 export const RECALL_TOOLS = ["alexein__memory_search", "alexein__memory_open"];
-/** The tool the turn before compaction saves through; offered in no other turn. */
 export const FLUSH_TOOL = "alexein_flush_save";
 
-const TIMEOUT = 15; // seconds a search, an open or a save may take
-const QUERY_CHARS = 2000; // the search API's limit on a query
+const TIMEOUT = 15;
+const QUERY_CHARS = 2000;
 const FLUSH_ITEMS = 50;
 const FLUSH_ITEM_CHARS = 4000;
 
@@ -34,15 +18,12 @@ const CAPABILITIES = Object.freeze({
   projectFilter: false,
 });
 
-/** The start of a reference made for a line with no ref of its own; Alexein's refs have no colon. */
 export const KNOWN = "known:";
 
-/** The Gateway's own admin scope: on a chat surface the owner holds it, as a Gateway admin does. */
 const ADMIN = "operator.admin";
 
 const NOT_YOURS = "Alexein is the owner's own memory: this caller may not read it.";
 
-/** The hooks' configuration, with what the API said of the key where it was not yet known. */
 async function config(env) {
   const options = { env, host: "openclaw" };
   const cfg = new Config(options);
@@ -56,7 +37,6 @@ function notOnline(cfg) {
   return "not signed in: /alexein sign-in, or a personal key in ALEXEIN_API_KEY";
 }
 
-/** The owner's own turns (owner-private, for this agent) and the Gateway's admins; no one else. */
 export function mayRead(context, agentId) {
   const authority = context?.authority;
   if (authority?.kind === "operator") return authority.scopes?.includes(ADMIN) === true;
@@ -64,7 +44,6 @@ export function mayRead(context, agentId) {
   return audience?.kind === "owner-private" && audience.agentId === agentId;
 }
 
-/** POST to the API with the hooks' key: [status, parsed body or null]. */
 async function post(cfg, route, body, signal, idempotency = "") {
   const headers = {
     Authorization: `Bearer ${cfg.key}`,
@@ -102,10 +81,6 @@ const citation = (memory) => {
   return { label: date ? `Alexein memory, ${date}` : "Alexein memory" };
 };
 
-/** A search's memories as hits, best first: each with its ref, as `get` opens it. A line memory
- *  worked out from several facts, or for this question, has no ref: its reference is made from its
- *  text (KNOWN), and the hit holds all of it. Alexein ranks what it finds and gives no scores, so a
- *  hit has none, and a `minScore` above 0 admits none. */
 export function hitsOf(answer, maxResults) {
   const memories = Array.isArray(answer?.memories) ? answer.memories : [];
   const hits = [];
@@ -119,7 +94,6 @@ export function hitsOf(answer, maxResults) {
   return hits;
 }
 
-/** The lines `from` (1-based) for `lines`, as a read with bounds asks for them. */
 export function bounded(text, from, lines) {
   if (!from && !lines) return { text };
   const all = text.split("\n");
@@ -129,8 +103,6 @@ export function bounded(text, from, lines) {
   return end < all.length ? { ...shown, truncated: true, nextFrom: end + 1 } : shown;
 }
 
-/** One caller's lease on Alexein. `joined(sessionKey)`: whether another sender's message joined
- *  the owner's turn running in that session. */
 export function openReader({ env, agentId, context, joined = () => false }) {
   const reading = async () => {
     if (!mayRead(context, agentId) || joined(context?.authority?.sessionKey)) throw new Error(NOT_YOURS);
@@ -146,7 +118,6 @@ export function openReader({ env, agentId, context, joined = () => false }) {
       const cfg = await reading();
       if ((request.minScore ?? 0) > 0)
         return { hits: [], warning: "Alexein ranks what it finds without scores; no hit meets a minimum score." };
-      // `lexicalOnly` asks for the quick search, which is Alexein's default: never checked unless asked.
       const body = { query: stripSecrets(String(request.query)).slice(0, QUERY_CHARS) };
       const [status, answer] = await post(cfg, "/v2/memory/search", body, context.signal);
       context.assertCurrent();
@@ -157,11 +128,9 @@ export function openReader({ env, agentId, context, joined = () => false }) {
     async get(request) {
       const cfg = await reading();
       const ref = request.reference.id;
-      // A line with no ref of its own was given whole in its hit; Alexein cannot open it again.
       if (ref.startsWith(KNOWN)) return { status: "not_found" };
       const [status, answer] = await post(cfg, "/v2/memory/open", { ref }, context.signal);
       context.assertCurrent();
-      // A ref Alexein cannot read as one of this person's memories names nothing here.
       if (status === 404 || status === 400 || status === 422) return { status: "not_found" };
       if (status !== 200) throw failed("/v2/memory/open", status, answer);
       const memory = answer?.memory;
@@ -194,9 +163,6 @@ export function providerRuntime(env, joined) {
   };
 }
 
-// ---------------------------------------------------------------------------------------------
-// The turn before compaction
-
 const FLUSH_SAYS =
   `Save to Alexein, with ${FLUSH_TOOL}, almost everything from this conversation not saved yet:` +
   " what the person said about themselves, their work, and the people, projects and things around" +
@@ -206,8 +172,6 @@ const FLUSH_SAYS =
   " else in the conversation said. Never save secrets, passwords, keys or payment details, your own" +
   " suggestions as facts about them, or anything they asked you not to keep.";
 
-/** Why nothing may be saved now: signed out, paused, saving sessions off (ALEXEIN_CAPTURE) or the
- *  tools kept read-only; "" when it may. */
 function notSaving(cfg) {
   if (!cfg.online) return notOnline(cfg);
   if (cfg.paused) return "paused (/alexein resume)";
@@ -216,7 +180,6 @@ function notSaving(cfg) {
   return "";
 }
 
-/** OpenClaw's pre-compaction flush, through this plugin's tool; none while nothing may be saved. */
 export function flushPlan(env) {
   if (notSaving(new Config({ env, host: "openclaw" }))) return null;
   return {
@@ -229,8 +192,6 @@ export function flushPlan(env) {
   };
 }
 
-/** The items a flush sends: each an assistant's note of this flush, its id the flush's and the
- *  text's, so a retry of the same flush sends the same items again, not new ones. */
 export function flushBody(flushId, texts) {
   const session = `openclaw-flush-${flushId}`;
   const items = texts.map((text) => ({
@@ -245,7 +206,6 @@ export function flushBody(flushId, texts) {
   return { items, redact: true };
 }
 
-/** The flush's tool, for the owner's own flush turns only (OpenClaw's tool factory). */
 export function flushTool(env, ctx) {
   const flushId = ctx?.memoryFlush?.flushId;
   const audience = ctx?.memoryAudience;

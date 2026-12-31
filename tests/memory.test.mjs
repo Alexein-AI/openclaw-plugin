@@ -1,6 +1,3 @@
-// OpenClaw's own memory features through the plugin: the provider runtime OpenClaw reads memory
-// through, the flush before compaction, and its tool, against a stand-in API on 127.0.0.1.
-
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,7 +25,6 @@ async function reader(authority, options = {}) {
 }
 
 beforeEach(() => {
-  // The hooks' settings file is read from the home directory: the scratch one, never the real one.
   home = process.env.HOME;
 });
 
@@ -108,7 +104,6 @@ describe("search", () => {
     assert.match(first.reference.id, new RegExp(`^${KNOWN}[0-9a-f]{16}$`));
     assert.notEqual(second.reference.id, first.reference.id);
     assert.deepEqual((await provider.search({ query: "again" })).hits[0].reference, first.reference);
-    // It was given whole: opening it again asks Alexein nothing.
     assert.deepEqual(await provider.get({ reference: first.reference }), { status: "not_found" });
     assert.ok(!api.routes().includes("POST /v2/memory/open"));
   });
@@ -236,7 +231,6 @@ describe("health", () => {
 describe("the flush before compaction", () => {
   beforeEach(async () => {
     await start();
-    // A key the API has said is personal, as the session's first hook leaves it.
     await (await reader(owner())).health();
   });
 
@@ -329,15 +323,12 @@ describe("Active Memory's recall", () => {
   it("may call the memory tools in its own session under the owner's turn, and nowhere else", async () => {
     const oc = fakeApi$();
     plugin({ env: world.env }).register(oc.api);
-    // Another plugin's prompt hook can run before this plugin's lookup is done: the turn is marked
-    // the owner's first.
     await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, turn("s1"));
     const call = (sessionKey) =>
       oc.hooks.before_tool_call({ toolName: RECALL_TOOLS[0], params: {} }, { sessionKey, sessionId: "r1", toolName: RECALL_TOOLS[0] });
     assert.equal(call("agent:main:s1:active-memory:a1b2"), undefined);
     assert.equal(call("agent:main:g1:active-memory:a1b2").block, true);
     assert.equal(call("agent:main:s1:active-memory:a1b2:x").block, true);
-    // Someone else's turn in the same session: its recall is refused.
     await oc.hooks.before_prompt_build({ prompt: "hi", currentUserMessage: "hi", messages: [] }, turn("s1", { audience: "conversation" }));
     assert.equal(call("agent:main:s1:active-memory:e5f6").block, true);
   });
