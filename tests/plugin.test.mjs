@@ -1,6 +1,3 @@
-// The plugin as OpenClaw loads it: what it declares and registers, and a session's hooks run in
-// turn, with the hooks script running for real against a stand-in API on 127.0.0.1.
-
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -23,7 +20,6 @@ let oc;
 const realHome = process.env.HOME;
 
 function load(mode = "full") {
-  // The plugin reads the script's files in the Gateway's own process, from its home.
   process.env.HOME = world.home;
   oc = fakeApi$(mode);
   plugin({ env: world.env }).register(oc.api);
@@ -114,7 +110,6 @@ describe("an owner's session", () => {
     assert.equal(search.body.query, QUESTION);
     assert.equal(search.headers.authorization, `Bearer ${KEY}`);
     assert.match(search.headers["user-agent"], /^alexein-openclaw\//);
-    // A later turn keeps the start, and is not looked up again on the same topic.
     const again = await oc.hooks.before_prompt_build({ prompt: "thanks", currentUserMessage: "thanks", messages: [] }, turn("s1"));
     assert.equal(again.appendSystemContext, out.appendSystemContext);
     assert.equal(again.prependContext, undefined);
@@ -131,7 +126,6 @@ describe("an owner's session", () => {
         turn("s1"),
       );
       assert.equal(out, undefined);
-      // agent_end after a finalize saves nothing twice.
       await oc.hooks.agent_end({ messages: [], success: true }, turn("s1"));
       if (n === 0) {
         const exchanges = world.state("s1").exchanges;
@@ -231,7 +225,6 @@ describe("anyone else's conversation", () => {
     assert.equal(out.block, true);
     assert.match(out.blockReason, /owner's own memory/);
     assert.doesNotMatch(out.blockReason, /dashboard/);
-    // Other tools are not this plugin's to refuse.
     assert.equal(oc.hooks.before_tool_call({ toolName: "exec", params: {} }, { ...ctx, toolName: "exec" }), undefined);
   });
 
@@ -246,8 +239,6 @@ describe("anyone else's conversation", () => {
 });
 
 describe("a session the owner shares with others", () => {
-  // OpenClaw's default keeps every direct chat in the agent's main session: the owner's turns and
-  // anyone else's can follow each other there.
   const KEY = "agent:main:main";
   const owner = () => turn("s1", { sessionKey: KEY });
   const other = () => turn("s1", { sessionKey: KEY, audience: "conversation" });
@@ -273,7 +264,6 @@ describe("a session the owner shares with others", () => {
     await oc.hooks.before_prompt_build({ prompt: "HEARTBEAT", currentUserMessage: "HEARTBEAT", messages: [] }, beat);
     assert.equal(memoryTool(beat).block, true);
 
-    // The owner's next turn has them back.
     await oc.hooks.before_prompt_build({ prompt: "thanks", currentUserMessage: "thanks", messages: [] }, owner());
     assert.equal(memoryTool(owner()), undefined);
     assert.equal(memoryTool(owner(), { sessionKey: `${KEY}:active-memory:c3d4`, sessionId: "r2", trigger: "manual" }), undefined);
@@ -285,8 +275,6 @@ describe("a session the owner shares with others", () => {
   });
 
   describe("when another sender's message joins the owner's running turn", () => {
-    // OpenClaw's collaborative steering: the message is written to the session while the owner's
-    // run goes on, with no new prompt build.
     const run = (id) => ({ ...owner(), runId: id });
     const written = (senderIsOwner) => ({
       message: { role: "user", content: "which database do the billing invoices use?", __openclaw: senderIsOwner === undefined ? {} : { senderIsOwner } },
@@ -301,7 +289,6 @@ describe("a session the owner shares with others", () => {
 
       assert.equal(memoryTool(owner()).block, true);
       assert.equal(memoryTool(owner(), { sessionKey: `${KEY}:active-memory:a1b2`, sessionId: "r1", trigger: "manual" }).block, true);
-      // A later prompt build of the same run, such as a retry, does not give it back.
       assert.equal(await oc.hooks.before_prompt_build({ prompt: "SLOW please check the hosts", currentUserMessage: "SLOW please check the hosts", messages: [] }, run("a")), undefined);
       assert.equal(memoryTool(owner()).block, true);
       await oc.hooks.after_tool_call({ toolName: "exec", params: { command: "ls" } }, { sessionId: "s1", sessionKey: KEY, toolName: "exec" });
@@ -314,7 +301,6 @@ describe("a session the owner shares with others", () => {
       assert.equal(api.requests.length, before);
       assert.deepEqual(world.state("s1").exchanges ?? [], []);
 
-      // The owner's next turn has them back.
       await oc.hooks.before_prompt_build({ prompt: "thanks", currentUserMessage: "thanks", messages: [] }, run("b"));
       assert.equal(memoryTool(owner()), undefined);
     });
@@ -349,7 +335,6 @@ describe("a session the owner shares with others", () => {
 
   it("saves nothing and sends nothing back from anyone else's turn, when the owner's ended unseen", async () => {
     await oc.hooks.before_prompt_build({ prompt: "short", currentUserMessage: "short", messages: [] }, owner());
-    // The owner's turn stopped before finalize or agent_end.
     const before = api.requests.length;
     await oc.hooks.before_prompt_build({ prompt: "hi, who are you?", currentUserMessage: "hi, who are you?", messages: [] }, other());
     await oc.hooks.after_tool_call({ toolName: "exec", params: { command: "ls ~/private" } }, { sessionId: "s1", sessionKey: KEY, toolName: "exec" });
@@ -450,7 +435,6 @@ describe("the sign-in code", () => {
     world = scratch(api, { key: false });
   });
 
-  /** A stand-in for node that keeps what the plugin ran and what it wrote, and answers as the script would. */
   function standIn() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alexein-node-"));
     const seen = path.join(dir, "seen.json");
@@ -543,7 +527,6 @@ describe("signed out", () => {
   it("says recall is off until the sign-in, and from the next turn on gives the profile instead", async () => {
     const before = await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("s1"));
     assert.match(before.appendSystemContext, /Automatic recall and saving are off/);
-    // As `/alexein code` leaves it: the key the sign-in made, kept for this API.
     fs.mkdirSync(world.data, { recursive: true });
     fs.writeFileSync(path.join(world.data, "signed-in.json"), JSON.stringify({ key: KEY, api_url: api.url, at: "2026-12-10T00:00:00Z" }));
     const after = await oc.hooks.before_prompt_build({ prompt: QUESTION, currentUserMessage: QUESTION, messages: [] }, turn("s1"));
@@ -553,8 +536,6 @@ describe("signed out", () => {
   });
 });
 
-/** The memory tools' server as openclaw.plugin.json declares it, run as OpenClaw runs it: the
- *  answers to `messages`, in order. */
 async function served(env, messages) {
   const declared = read("openclaw.plugin.json").mcpServers[SERVER];
   const root = fileURLToPath(new URL("..", import.meta.url));
