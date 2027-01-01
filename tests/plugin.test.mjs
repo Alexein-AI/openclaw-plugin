@@ -46,7 +46,7 @@ describe("what it declares", () => {
     });
     assert.deepEqual(declared.skills, ["./skills"]);
     const skill = fs.readFileSync(new URL("../skills/alexein-memory/SKILL.md", import.meta.url), "utf8");
-    assert.match(skill, /^---\nname: alexein-memory\ndescription: "How to use Alexein/);
+    assert.match(skill, /^---\nname: alexein-memory\ndescription: "Alexein is this person's memory/);
   });
 
   it("is a package OpenClaw installs, with its entry and every file it names", () => {
